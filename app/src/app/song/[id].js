@@ -4,6 +4,8 @@ import { useLocalSearchParams } from 'expo-router';
 import { useAudioPlayer, useAudioPlayerStatus } from 'expo-audio';
 import { api, useSession } from '../../lib/session';
 import { loadLyrics } from '../../lib/usePlayback';
+import { useSavedWords } from '../../lib/speech';
+import { addDone, answered, bump, dayKey } from '../../lib/journey';
 import { lyricAt, mmss } from '../../lib/lyrics';
 import { Button, Chip, Empty, Icon, LyricPanel, MeaningCard, Scroll, Screen, Section, T, Tag, TopBar } from '../../components/ui';
 import { c } from '../../lib/theme';
@@ -11,7 +13,8 @@ import { c } from '../../lib/theme';
 // Songbook player: listen alone before singing. "With vocals" to learn the song, "Karaoke" to practise over the backing.
 export default function Song() {
   const { id } = useLocalSearchParams();
-  const { songs, loadSongs } = useSession();
+  const { songs, loadSongs, saveWord, loadWords, track } = useSession();
+  const { saved } = useSavedWords();
   const song = songs.find((s) => String(s.id) === String(id));
   const [mode, setMode] = useState('vocal');   // 'vocal' falls back to karaoke when a song has no vocal track
   // Source fixed per song; switching vocals/karaoke uses replace() so the player (and position) survives.
@@ -21,13 +24,12 @@ export default function Song() {
   const [showTr, setShowTr] = useState(true);
   const [showRuby, setShowRuby] = useState(true);
   const [sel, setSel] = useState(null);
-  const [saved, setSaved] = useState(() => new Set());
   const [msg, setMsg] = useState('');
   const [barW, setBarW] = useState(1);
 
   useEffect(() => { if (song) loadLyrics(song.lyrics_url).then(setLyrics).catch(() => setMsg('Could not load the lyrics')); }, [song?.lyrics_url]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (!songs.some((s) => String(s.id) === String(id))) loadSongs(); }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { api('/words').then((ws) => setSaved(new Set(ws.map((w) => w.word)))).catch(() => {}); }, []);
+  useEffect(() => { if (status.didJustFinish && song) track((p) => bump(addDone(p, 'songs', song.id), dayKey(), 'immersion')); }, [status.didJustFinish]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Switching vocals ↔ karaoke keeps your place in the song.
   // Waits until the new track has really loaded (slow networks) before seeking, then resumes.
@@ -52,7 +54,7 @@ export default function Song() {
 
   const lines = lyrics?.lines || [];
   const t = status.currentTime || 0;
-  const { cur, sung } = lyricAt(lines, t);
+  const { cur, sung, next } = lyricAt(lines, t);
   const word = sel || (cur >= 0 ? { key: `${cur}-0`, word: lines[cur].words[0], line: lines[cur] } : null);
   // Vocabulary pack: every distinct word in the song, in order of appearance.
   const vocab = useMemo(() => {
@@ -66,13 +68,14 @@ export default function Song() {
 
   const toWord = (w, line) => ({ word: w.t, reading: w.reading, romaji: w.romaji, meaning: w.meaning, line_jp: line.jp, line_en: line.en, song_id: song.id, booth_name: 'Songbook' });
   const saveOne = async () => {
-    try { await api('/words', { method: 'POST', body: toWord(word.word, word.line) }); setSaved((s) => new Set(s).add(word.word.t)); setMsg(`Saved ${word.word.t}`); }
+    try { await saveWord(toWord(word.word, word.line)); setMsg(`Saved ${word.word.t}`); }
     catch (e) { setMsg(e.message); }
   };
   const saveAll = async () => {
     try {
       const r = await api('/words', { method: 'POST', body: { words: unsaved.map((w) => toWord(w, w.line)) } });
-      setSaved((s) => new Set([...s, ...unsaved.map((w) => w.t)]));
+      loadWords();
+      track((p) => bump(p, dayKey(), 'newWords', unsaved.length));
       setMsg(`Added ${r.saved} words to My words — they're waiting as flashcards`);
     } catch (e) { setMsg(e.message); }
   };
@@ -107,7 +110,7 @@ export default function Song() {
           </View>
         </View>
 
-        <LyricPanel lines={lines} cur={cur} sung={status.playing || t > 0 ? sung : 0} showRuby={showRuby} onRuby={() => setShowRuby(!showRuby)}
+        <LyricPanel lines={lines} cur={cur} next={next} t={t} sung={status.playing || t > 0 ? sung : 0} showRuby={showRuby} onRuby={() => setShowRuby(!showRuby)}
           showTr={showTr} onTr={() => setShowTr(!showTr)} selKey={word?.key}
           onPick={(li, wi) => setSel({ key: `${li}-${wi}`, word: lines[li].words[wi], line: lines[li] })}
           emptyText="Loading the words…" />

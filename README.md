@@ -1,7 +1,13 @@
 # Tomoshibi (ともしび)
 
-A small live karaoke app for learning Japanese. You join a booth, sing along to synced lyrics with furigana, talk over voice chat, tap any word to see what it means, and save words to flashcards.
+An app for learning Japanese (JLPT N5) through songs. You study kana, kanji, listening, speaking and reading, learn a song's words in the Songbook, then sing it with friends in a karaoke booth. Any word you tap can be saved to your flashcards.
 
+- **Learn (home tab):** the N5 course. All content lives in `app/src/lib/n5.js` (plain data, checked by `npm test`), and audio comes from the phone's or browser's Japanese text-to-speech (`expo-speech`), so there are no audio files to manage.
+  - **Hiragana / Katakana:** tap the chart to hear each sound. The read quiz shows a kana and you pick its romaji. The listen quiz plays a sound and you pick the kana. There are three sets: basic, dakuten and combos.
+  - **Kanji:** about 100 N5 kanji, each with its on and kun readings and an example word you can save. There are meaning and reading quizzes.
+  - **Listening:** hear a word or sentence and pick what it means. A slow mode is available. Words you saved from songs are added to the drill.
+  - **Speaking:** shadowing. Listen to the phrase, record yourself, play your recording back, and compare.
+  - **Reading:** short stories with optional furigana and English. Tap any word to hear it and see what it means. Each story ends with comprehension questions.
 - **Songbook:** listen alone first. "With vocals" plays the original so you can learn it. "Karaoke" plays the backing track only. Each song comes with a vocabulary pack (every word in it) that you can save to your flashcards with one tap.
 - **Booths:** use the karaoke track. Pressing **Sing next** queues you and opens your microphone. Everyone in the booth can join voice chat with the headphones button, mute and unmute, or long-press to leave voice. Disco lights run while a song plays.
 
@@ -10,7 +16,7 @@ A small live karaoke app for learning Japanese. You join a booth, sing along to 
 | `app/` | Expo (React Native + web) client. The admin songbook is at `/admin` on web. | Phones (Expo / EAS), web build on Hostinger |
 | `api/` | PHP REST API: auth (JWT), songs, saved words, admin uploads | Hostinger shared hosting |
 | `server/` | Node + Socket.IO. Holds all live state (booths, knocks, queue, now playing, chat) in memory. | Render free tier |
-| `sql/` | MySQL migrations and the sample song seed | Hostinger MySQL |
+| `sql/` | MySQL migrations | Hostinger MySQL |
 | `design-export/` | The design mockup (visual source of truth) | — |
 
 **How the pieces talk to each other.** The PHP API is the only thing that touches MySQL, and it signs JWTs. The Render server checks those JWTs with the same `JWT_SECRET` and never connects to the database, so you don't need Remote MySQL and Render's changing IPs don't matter. Chat, presence and the queue are never written to MySQL.
@@ -25,9 +31,7 @@ You need Node 20+, PHP 8.1+ with `pdo_mysql`, and MySQL or MariaDB (XAMPP works)
 # 1. Database
 mysql -uroot -e "CREATE DATABASE tomoshibi CHARACTER SET utf8mb4"
 mysql -uroot tomoshibi < sql/001_init.sql
-mysql -uroot tomoshibi < sql/002_sample_song.sql
 mysql -uroot tomoshibi < sql/003_vocal_track.sql
-node content/demo-songs/make-audio.js  # (Windows, needs a Japanese voice) re-voices the demo + sample songs and re-times their lyrics
 
 # 2. PHP API on :8080, run from the repo root
 cp api/.env.example api/.env           # set DB_*, JWT_SECRET, PUBLIC_BASE_URL=http://localhost:8080/api, CLIENT_ORIGIN=*
@@ -48,20 +52,22 @@ On a real phone, replace `localhost` in `app/.env` with your computer's LAN IP.
 
 **Testing through Apache instead of `php -S`:** with XAMPP, run `mklink /J C:\xampp\htdocs\tomoshibi-api C:\path\to\repo\api` and set `API_PREFIX=/tomoshibi-api` and `PUBLIC_BASE_URL=http://localhost/tomoshibi-api`. This exercises the same `.htaccess` that Hostinger uses.
 
+**Studying without the socket server:** the Learn tab, Songbook and My words only need the PHP API. Only the booth screens wait for the Render server to wake up.
+
 **Voice chat locally:** browsers only allow the microphone on `localhost` or HTTPS. To test with friends on other devices, deploy (Hostinger gives you HTTPS) or tunnel port 8081.
 
 Tests (no framework):
 
 ```bash
 cd server && npm test     # knock → admit → chat → queue → host-only guards → close
-cd app && npm test        # lyric timing + JSON validation (also validates the sample song)
+cd app && npm test        # lyric timing + JSON validation, N5 content + romaji + quiz options
 ```
 
 ## Deploy
 
 ### 1. Hostinger MySQL
 1. In hPanel, go to **Databases → MySQL Databases** and create a database and user.
-2. Open **phpMyAdmin**, select the database, and import `sql/001_init.sql`, `sql/002_sample_song.sql` and `sql/003_vocal_track.sql`, in that order.
+2. Open **phpMyAdmin**, select the database, and import `sql/001_init.sql`, `sql/003_vocal_track.sql`, `sql/004_srs.sql`, `sql/005_progress.sql` and `sql/006_booths.sql`, in that order. (Already deployed? Import only the ones you haven't run yet, then upload the new `api/index.php`.)
 
 You don't need **Remote MySQL**: only PHP on the same host connects. If you later want Render to read the database directly, add Render's outbound IPs under **Databases → Remote MySQL**, use the remote hostname hPanel shows, and keep `connectionLimit` at 5 or less.
 
@@ -74,7 +80,7 @@ Run `python deploy/package_hostinger.py`. It writes three files:
 In hPanel, choose **Upload website files** and upload the zip. Import the `.sql` file in phpMyAdmin, then fill in the `DB_*` and `SOCKET_URL` lines in `public_html/api/.env`. The web app calls `/api` on the same domain, and the apps get the socket address from `/api/config`, so neither needs your domain or Render URL built in. Steps 2 and 4 below are the manual version of this.
 
 ### 2. Hostinger PHP API
-1. Upload `api/` to `public_html/api/`. Include `.htaccess`, `uploads/.htaccess` and `uploads/sample/`.
+1. Upload `api/` to `public_html/api/`. Include `.htaccess` and `uploads/.htaccess`.
 2. Create `public_html/api/.env` from `api/.env.example`. Generate `JWT_SECRET` with `openssl rand -hex 32` and set `ADMIN_USERNAMES`.
 3. Check that `https://your-domain/api/health` returns `{"ok":true}`.
 4. Audio uploads are capped at 3 MB. If PHP rejects them, raise `upload_max_filesize` and `post_max_size` to 8M under **Advanced → PHP Configuration**.
@@ -122,9 +128,20 @@ To add a song as an admin, open `/admin` → **New song**. Upload two tracks, ea
   "words": [ { "t": "夜", "reading": "よる", "romaji": "yoru", "meaning": "night", "note": "Noun." } ] } ] }
 ```
 
-The line's duration is split evenly across its words. Give a word its own `"start"` (in seconds, inside the line) to override that.
+The line's duration is split evenly across its words. Give a word its own `"start"` (in seconds, inside the line) to override that. Lyrics only show while a line is being sung (between its `start` and `end`). During intros and instrumental breaks, players show ♪ and preview the next line 2 s before it starts.
 
-The sample song `夜の駅で` was written for this project. Its audio (`api/uploads/sample/yoru-no-eki.wav`) is a generated placeholder melody. Swap in a real recording when you have one.
+**Auto-sync (recommended):** `tools/autosync.py` listens to the vocal track with Whisper and gives every word the time it's actually sung. It also drops any lines the recording doesn't contain.
+
+```bash
+# once: a Python env with the aligner (CPU is fine; the first run downloads the ~800 MB "turbo" model)
+python -m venv venv && venv/Scripts/pip install torch --index-url https://download.pytorch.org/whl/cpu
+venv/Scripts/pip install stable-ts av pykakasi
+# per song: writes <id>.synced.json; load it in /admin → Lyrics, check the preview, Publish
+venv/Scripts/python tools/autosync.py --api https://your-site/api --song 10
+# or publish straight away as an admin
+TOMOSHIBI_USER=admin TOMOSHIBI_PASSWORD=… venv/Scripts/python tools/autosync.py --api https://your-site/api --song 10 --upload
+```
+`python tools/autosync_test.py` checks the matching logic without Whisper.
 
 ## Socket events
 

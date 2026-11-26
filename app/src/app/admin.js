@@ -107,7 +107,7 @@ function SyncTool({ doc, onChange, sources }) {
   const shift = (d) => commit(lines.map((l) => ({ ...l, start: r2(Math.max(0, l.start + d)), end: r2(Math.max(0.1, l.end + d)),
     words: l.words.map((w) => (typeof w.start === 'number' ? { ...w, start: r2(Math.max(0, w.start + d)) } : w)) })));
 
-  const { cur, sung } = lyricAt(lines, t);
+  const { cur, sung, next: upcoming } = lyricAt(lines, t);
   const lastEnd = lines[lines.length - 1]?.end || 0;
   return (
     <Section title="Sync timings · hold to sync" right={sources.length > 1 ? (
@@ -144,9 +144,9 @@ function SyncTool({ doc, onChange, sources }) {
       {note ? <T size={12} color={c.accentSoft}>{note}</T> : null}
       <View style={{ backgroundColor: c.lyricBg, borderRadius: 16, padding: 14, gap: 8 }}>
         <T size={11} weight={800} color={c.muted}>PREVIEW · what singers will see right now</T>
-        {cur >= 0 && t >= lines[0].start - 0.5
+        {cur >= 0
           ? <LyricLine line={lines[cur]} state="current" sung={sung} showRuby showTr />
-          : <T size={13} color={c.muted}>Waiting for the first line ({lines[0].start}s)…</T>}
+          : <T size={13} color={c.muted}>♪ No one is singing{upcoming >= 0 ? ` · next line at ${lines[upcoming].start}s` : ''}</T>}
       </View>
     </Section>
   );

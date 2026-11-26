@@ -28,7 +28,7 @@ export default function Login() {
         <View style={{ alignItems: 'center', gap: 8, marginBottom: 12 }}>
           <Glow size={96} />
           <T size={32} weight={900}>Tomoshibi</T>
-          <T jp size={16} color={c.muted}>ともしび · a little lamp to sing by</T>
+          <T jp size={16} color={c.muted}>ともしび · learn Japanese, one song at a time</T>
         </View>
         <Field label="Name" value={username} onChangeText={setUsername} autoCapitalize="none" autoCorrect={false} placeholder="e.g. aster" />
         <Field label="Password" value={password} onChangeText={setPassword} secureTextEntry placeholder="6+ characters" onSubmitEditing={submit} />

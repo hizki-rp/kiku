@@ -114,7 +114,7 @@ function advance(r, reason) {
 
 io.use((socket, next) => {
   const c = verifyJwt(socket.handshake.auth?.token);
-  if (!c) return next(new Error('unauthorized'));
+  if (!c || c.typ) return next(new Error('unauthorized'));   // a booth ticket is not a login
   socket.data.user = { id: String(c.sub), name: String(c.name || 'guest').slice(0, 24) };
   next();
 });
@@ -155,6 +155,28 @@ io.on('connection', (socket) => {
     };
     rooms.set(r.id, r);
     addMember(r, me, socket.id);
+    broadcast(r, true);
+    reply({ room: roomState(r) });
+  });
+
+  // Saved booths live in MySQL (PHP API). The API hands out a short signed ticket to whoever may light or walk into one
+  // (its owner, anyone for an open booth, or someone with the invite code), so nobody can relight a booth with other settings.
+  // The live room uses the booth's id; when the last person leaves the lamp goes out, but the booth stays saved.
+  on('light_room', (d, reply) => {
+    const t = verifyJwt(d.ticket);
+    if (!t || t.typ !== 'booth' || typeof t.booth !== 'string') return reply({ error: 'That booth link expired. Try again' });
+    let r = rooms.get(t.booth);
+    if (!r) {
+      if (rooms.size >= MAX_ROOMS) return reply({ error: 'Too many booths open right now' });
+      r = {
+        id: t.booth, name: String(t.name || 'Booth').slice(0, 40), color: /^#[0-9a-fA-F]{6}$/.test(t.color) ? t.color : '#E11D2B',
+        level: LEVELS.includes(t.level) ? t.level : 'Any', knock: !!t.private, hostId: me.id, ownerId: String(t.owner), invite: String(t.invite || ''),
+        members: new Map(), knocks: new Map(), queue: [], now: null, chat: [], endTimer: null,
+      };
+      rooms.set(r.id, r);
+    } else if (!r.members.has(me.id) && r.members.size >= MAX_MEMBERS) return reply({ error: 'This booth is full' });
+    addMember(r, me, socket.id);
+    if (me.id === r.ownerId && r.hostId !== me.id) { r.hostId = me.id; notifyHost(r, {}); }   // the owner always hosts their own booth
     broadcast(r, true);
     reply({ room: roomState(r) });
   });

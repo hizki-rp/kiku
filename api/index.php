@@ -82,7 +82,7 @@ function jwt_verify(string $t): ?array {
 function auth(bool $admin = false): array {
   $h = $_SERVER['HTTP_AUTHORIZATION'] ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '';
   $claims = str_starts_with($h, 'Bearer ') ? jwt_verify(substr($h, 7)) : null;
-  if (!$claims) fail('Sign in first', 401);
+  if (!$claims || isset($claims['typ'])) fail('Sign in first', 401);   // booth tickets (typ) are not logins
   if ($admin && ($claims['role'] ?? '') !== 'admin') fail('Admins only', 403);
   return $claims;
 }
@@ -142,8 +142,8 @@ function validate_lyrics($d): array {
     foreach ($l['words'] as $j => $w) {
       $wn = "$n word " . ($j + 1);
       if (!is_array($w) || !$str($w['t'] ?? null)) { $errs[] = "$wn: \"t\" is required"; continue; }
-      foreach (['reading', 'romaji', 'meaning'] as $k) if (!$str($w[$k] ?? null)) $errs[] = "$wn ($w[t]): \"$k\" is required";
-      if (isset($w['note']) && !is_string($w['note'])) $errs[] = "$wn: \"note\" must be a string";
+      // reading / romaji / meaning / note are optional (imported lyrics fill them in later), but must be text
+      foreach (['reading', 'romaji', 'meaning', 'note'] as $k) if (isset($w[$k]) && !is_string($w[$k])) $errs[] = "$wn ($w[t]): \"$k\" must be text";
       if (isset($w['start']) && (!$num($w['start']) || $w['start'] < $l['start'] || $w['start'] >= $l['end'])) $errs[] = "$wn: \"start\" must be inside the line";
     }
   }
@@ -233,7 +233,7 @@ if ($route === '/admin/songs' && $method === 'POST') {
   if (!$id && !$files) fail('Choose an audio file for the new song');
   // Drafts can be saved with just music; booths need both a karaoke track and lyrics, so publishing needs them.
   if (!empty($_POST['published'])) {
-    if (!isset($files['audio']) && ($old['audio_url'] ?? '') === '') fail('Add a karaoke track (no vocals) before publishing');
+    if (!$files && ($old['audio_url'] ?? '') === '' && ($old['vocal_url'] ?? '') === '') fail('Add an audio track before publishing');
     if (!$lyrics && ($old['lyrics_url'] ?? '') === '') fail('Add lyrics before publishing');
   }
 
@@ -282,21 +282,25 @@ if ($route === '/words') {
   $me = member_id();
   if ($method === 'GET') {
     $st = db()->prepare('SELECT * FROM saved_words WHERE user_id = ? ORDER BY known ASC, created_at DESC'); $st->execute([$me]);
-    out(array_map(fn($w) => [...$w, 'id' => (int)$w['id'], 'known' => (bool)$w['known'], 'song_id' => $w['song_id'] === null ? null : (int)$w['song_id']], $st->fetchAll()));
+    out(array_map(fn($w) => [...$w, 'id' => (int)$w['id'], 'known' => (bool)$w['known'], 'song_id' => $w['song_id'] === null ? null : (int)$w['song_id'],
+      'due_at' => (int)($w['due_at'] ?? 0), 'interval_days' => (float)($w['interval_days'] ?? 0), 'ease' => (float)($w['ease'] ?? 2.5),
+      'reps' => (int)($w['reps'] ?? 0), 'lapses' => (int)($w['lapses'] ?? 0)], $st->fetchAll()));
   }
   if ($method === 'POST') {
-    // One word, or a whole song's vocabulary pack: { "words": [ {...}, ... ] }
+    // One word, or a whole song's vocabulary pack: { "words": [ {...}, ... ] }. "missed": true (a quiz miss) makes it due again now.
     $b = body();
     $list = isset($b['words']) && is_array($b['words']) ? array_slice($b['words'], 0, 300) : [$b];
     $st = db()->prepare('INSERT INTO saved_words (user_id, song_id, word, reading, romaji, meaning, line_jp, line_en, booth_name)
                          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                         ON DUPLICATE KEY UPDATE meaning = VALUES(meaning), line_jp = VALUES(line_jp), line_en = VALUES(line_en)');
+                         ON DUPLICATE KEY UPDATE meaning = VALUES(meaning), line_jp = VALUES(line_jp), line_en = VALUES(line_en),
+                           due_at = IF(?, 0, due_at), known = IF(?, 0, known)');
     $saved = 0;
     foreach ($list as $w) {
       if (!is_array($w)) continue;
       $s = fn($k, $max) => mb_substr(trim((string)($w[$k] ?? '')), 0, $max);
       if ($s('word', 64) === '') continue;
-      $st->execute([$me, (int)($w['song_id'] ?? 0) ?: null, $s('word', 64), $s('reading', 64), $s('romaji', 64), $s('meaning', 255), $s('line_jp', 255), $s('line_en', 255), $s('booth_name', 64)]);
+      $missed = (int)!empty($w['missed']);
+      $st->execute([$me, (int)($w['song_id'] ?? 0) ?: null, $s('word', 64), $s('reading', 64), $s('romaji', 64), $s('meaning', 255), $s('line_jp', 255), $s('line_en', 255), $s('booth_name', 64), $missed, $missed]);
       $saved++;
     }
     if (!$saved) fail('Word is required');
@@ -306,11 +310,84 @@ if ($route === '/words') {
 if (preg_match('#^/words/(\d+)$#', $route, $m)) {
   $me = member_id();
   if ($method === 'PATCH') {
-    db()->prepare('UPDATE saved_words SET known = ? WHERE id = ? AND user_id = ?')->execute([(int)!empty(body()['known']), (int)$m[1], $me]);
+    // known and/or the review schedule (computed by the app's SRS, clamped here)
+    $b = body(); $sets = []; $vals = [];
+    if (array_key_exists('known', $b)) { $sets[] = 'known = ?'; $vals[] = (int)!empty($b['known']); }
+    foreach (['due_at' => [0, 4294967295], 'interval_days' => [0, 36500], 'ease' => [1.3, 5], 'reps' => [0, 65535], 'lapses' => [0, 65535]] as $k => [$lo, $hi]) {
+      if (isset($b[$k]) && is_numeric($b[$k])) { $sets[] = "$k = ?"; $vals[] = max($lo, min($hi, +$b[$k])); }
+    }
+    if (!$sets) fail('Nothing to update');
+    db()->prepare('UPDATE saved_words SET ' . implode(', ', $sets) . ' WHERE id = ? AND user_id = ?')->execute([...$vals, (int)$m[1], $me]);
     out(['ok' => true]);
   }
   if ($method === 'DELETE') {
     db()->prepare('DELETE FROM saved_words WHERE id = ? AND user_id = ?')->execute([(int)$m[1], $me]);
+    out(['ok' => true]);
+  }
+}
+
+// ---- saved booths: they stay after everyone leaves; the socket server keeps only who's inside right now ----
+function booth_out(array $b, string $me): array {
+  $mine = (string)$b['owner_id'] === $me;
+  return ['id' => $b['id'], 'name' => $b['name'], 'level' => $b['level'], 'color' => $b['color'], 'private' => (bool)$b['private'],
+          'owner_id' => (string)$b['owner_id'], 'owner_name' => $b['owner_name'] ?? '', 'mine' => $mine] + ($mine ? ['invite' => $b['invite']] : []);
+}
+if ($route === '/booths' && $method === 'GET') {
+  $c = auth();
+  $rows = db()->query('SELECT b.*, u.username AS owner_name FROM booths b JOIN users u ON u.id = b.owner_id ORDER BY b.created_at DESC LIMIT 300')->fetchAll();
+  out(array_map(fn($b) => booth_out($b, (string)$c['sub']), $rows));
+}
+if ($route === '/booths' && $method === 'POST') {
+  if ((auth()['role'] ?? '') === 'guest') fail('Create a free account to keep your own booth', 403);
+  $me = member_id();
+  $b = body();
+  $name = trim(preg_replace('/[\x00-\x1F\x7F<>]/u', '', (string)($b['name'] ?? '')));
+  if ($name === '' || mb_strlen($name) > 40) fail('Give your booth a name (up to 40 characters)');
+  $level = in_array($b['level'] ?? '', ['N5', 'N4', 'N3', 'N2', 'N1', 'Any'], true) ? $b['level'] : 'N5';
+  $color = preg_match('/^#[0-9a-fA-F]{6}$/', (string)($b['color'] ?? '')) ? $b['color'] : '#E11D2B';
+  $st = db()->prepare('SELECT COUNT(*) FROM booths WHERE owner_id = ?'); $st->execute([$me]);
+  if ((int)$st->fetchColumn() >= 5) fail('You can keep up to 5 booths. Delete one to open another.', 409);
+  $id = bin2hex(random_bytes(4));
+  db()->prepare('INSERT INTO booths (id, owner_id, name, level, color, private, invite) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    ->execute([$id, $me, $name, $level, $color, (int)!empty($b['private']), substr(bin2hex(random_bytes(4)), 0, 6)]);
+  $st = db()->prepare('SELECT b.*, u.username AS owner_name FROM booths b JOIN users u ON u.id = b.owner_id WHERE b.id = ?'); $st->execute([$id]);
+  out(booth_out($st->fetch(), (string)$me));
+}
+if (preg_match('#^/booths/([0-9a-f]{8})(/ticket)?$#', $route, $m)) {
+  $st = db()->prepare('SELECT * FROM booths WHERE id = ?'); $st->execute([$m[1]]);
+  $booth = $st->fetch();
+  if ($method === 'DELETE' && empty($m[2])) {
+    $me = member_id();
+    if (!$booth || (int)$booth['owner_id'] !== $me) fail('Only its owner can delete a booth', 403);
+    db()->prepare('DELETE FROM booths WHERE id = ?')->execute([$m[1]]);
+    out(['ok' => true]);
+  }
+  // A 5-minute signed pass to light this booth or walk in: its owner, anyone for an open booth, or anyone with the invite code.
+  if ($method === 'POST' && !empty($m[2])) {
+    $c = auth();
+    if (!$booth) fail('This booth no longer exists', 404);
+    $mine = (string)$booth['owner_id'] === (string)$c['sub'];
+    $invited = hash_equals($booth['invite'], (string)(body()['code'] ?? ''));
+    if ($booth['private'] && !$mine && !$invited) fail('Private booth: knock while the lamp is lit, or ask for an invite link', 403);
+    out(['ticket' => jwt_sign(['typ' => 'booth', 'booth' => $booth['id'], 'name' => $booth['name'], 'level' => $booth['level'], 'color' => $booth['color'],
+      'private' => (bool)$booth['private'], 'owner' => (string)$booth['owner_id'], 'invite' => $booth['invite'], 'exp' => time() + 300])]);
+  }
+}
+
+// ---- learning progress (journey, mission, streak, plan): one JSON document per account; the app merges and saves it ----
+if ($route === '/progress') {
+  $me = member_id();
+  if ($method === 'GET') {
+    $st = db()->prepare('SELECT progress FROM users WHERE id = ?'); $st->execute([$me]);
+    $p = json_decode((string)$st->fetchColumn(), true);
+    out(is_array($p) && !array_is_list($p) ? $p : new stdClass());
+  }
+  if ($method === 'POST') {
+    $raw = file_get_contents('php://input') ?: '';
+    if (strlen($raw) > 200000) fail('Progress is too large', 413);
+    $p = json_decode($raw, true);
+    if (!is_array($p) || ($p && array_is_list($p))) fail('Progress must be a JSON object');
+    db()->prepare('UPDATE users SET progress = ? WHERE id = ?')->execute([json_encode($p, JSON_UNESCAPED_UNICODE), $me]);
     out(['ok' => true]);
   }
 }

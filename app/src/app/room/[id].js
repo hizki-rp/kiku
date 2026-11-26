@@ -1,9 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { FlatList, KeyboardAvoidingView, Modal, Platform, Pressable, Share, TextInput, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
-import { api, SITE_URL, useSession } from '../../lib/session';
+import { SITE_URL, useSession } from '../../lib/session';
 import { usePlayback } from '../../lib/usePlayback';
 import { useVoice } from '../../lib/useVoice';
+import { useSavedWords } from '../../lib/speech';
+import { addDone, answered, bump, dayKey } from '../../lib/journey';
 import { lyricAt, mmss } from '../../lib/lyrics';
 import { AvatarStack, Button, Chip, DiscoLights, Empty, Icon, LyricPanel, MeaningCard, Screen, T, Tag, TopBar } from '../../components/ui';
 import { c, font } from '../../lib/theme';
@@ -14,12 +16,11 @@ const REACTIONS = ['Nice!', 'Encore', 'Clap'];
 // Room · in the booth. Matches design-export/Room.dc.html, plus voice chat and disco lights.
 export default function Room() {
   const { id } = useLocalSearchParams();
-  const { user, room, feed, knocks, songs, loadSongs, emit, subscribe, sendRaw, leaveRoom, serverNow, notice, setNotice } = useSession();
+  const { user, room, feed, knocks, songs, loadSongs, saveWord, track, emit, subscribe, sendRaw, leaveRoom, serverNow, notice, setNotice } = useSession();
   const [gone, setGone] = useState(null);
   const [showTr, setShowTr] = useState(true);
   const [showRuby, setShowRuby] = useState(true);
   const [sel, setSel] = useState(null);           // { key, word, line }
-  const [saved, setSaved] = useState(() => new Set());
   const [msg, setMsg] = useState('');
   const [picking, setPicking] = useState(false);
   const [toast, setToast] = useState('');
@@ -33,22 +34,31 @@ export default function Room() {
   const myVoice = room?.id === id ? room.members.find((m) => m.id === String(user.id))?.voice : undefined;
   const voice = useVoice(id, emit, subscribe, myVoice, sendRaw);
   const lines = lyrics?.lines || [];
-  const { cur, sung } = lyricAt(lines, t);
+  const { cur, sung, next } = lyricAt(lines, t);
 
   useEffect(() => {
     if (notice?.roomId === id && (notice.kind === 'closed' || notice.kind === 'removed')) { setGone(notice.kind); setNotice(null); }
   }, [notice, id, setNotice]);
-  useEffect(() => { if (!gone && room?.id !== id) router.replace(`/knock/${id}`); }, [room?.id, id, gone]);
-  useEffect(() => { api('/words').then((ws) => setSaved(new Set(ws.map((w) => w.word)))).catch(() => {}); }, []);
+  const leaving = useRef(false);   // leaving on purpose: don't bounce back in through the knock page
+  useEffect(() => { if (!gone && !leaving.current && room?.id !== id) router.replace(`/knock/${id}`); }, [room?.id, id, gone]);
+  const { saved } = useSavedWords();
   useEffect(() => { if (voice.error) setToast(voice.error); }, [voice.error]);
   useEffect(() => { setMyVocals(null); }, [now?.songId, now?.singerId]);   // each new song starts with the singer's choice
+  useEffect(() => { if (now?.songId) loadSongs(); }, [now?.songId]); // eslint-disable-line react-hooks/exhaustive-deps -- fresh lyrics URL if an admin re-synced the song
+  const sang = useRef(null);   // your song, sung to the end, counts toward the journey once
+  useEffect(() => {
+    if (now?.singerId === String(user.id) && duration && t >= duration - 1.5 && sang.current !== now.startedAt) {
+      sang.current = now.startedAt;
+      track((p) => bump(addDone(p, 'songs', now.songId), dayKey(), 'immersion'));
+    }
+  });
   useEffect(() => { if (!toast) return; const tm = setTimeout(() => setToast(''), 3000); return () => clearTimeout(tm); }, [toast]);
 
   if (gone) {
     return (
       <Screen>
         <Empty title={gone === 'removed' ? 'The host asked you to step out' : 'The lamp went out'} sub="This booth is closed to you now. Plenty of others are lit." />
-        <View style={{ padding: 16 }}><Button label="Back to booths" onPress={() => router.replace('/')} /></View>
+        <View style={{ padding: 16 }}><Button label="Back to booths" onPress={() => router.replace('/booths')} /></View>
       </Screen>
     );
   }
@@ -64,7 +74,7 @@ export default function Room() {
   const progress = duration ? Math.min(1, t / duration) : 0;
   const partying = !!now && now.pausedAt == null;
 
-  const leave = () => { voice.leave(); leaveRoom(); router.replace('/'); };
+  const leave = () => { leaving.current = true; voice.leave(); leaveRoom(); router.replace('/booths'); };
   const send = () => {
     const text = msg.trim();
     if (!text) return;
@@ -100,11 +110,10 @@ export default function Room() {
   const save = async () => {
     if (!word) return;
     try {
-      await api('/words', { method: 'POST', body: {
+      await saveWord({
         word: word.word.t, reading: word.word.reading, romaji: word.word.romaji, meaning: word.word.meaning,
         line_jp: word.line.jp, line_en: word.line.en, booth_name: room.name, song_id: now?.songId,
-      } });
-      setSaved((s) => new Set(s).add(word.word.t));
+      });
       setToast(`Saved ${word.word.t} to My words`);
     } catch (e) { setToast(e.message); }
   };
@@ -151,7 +160,7 @@ export default function Room() {
           <View style={{ width: `${progress * 100}%`, height: 4, borderRadius: 2, backgroundColor: c.accent }} />
         </View>
 
-        <LyricPanel lines={lines} cur={cur} sung={sung} showRuby={showRuby} onRuby={() => setShowRuby(!showRuby)} showTr={showTr} onTr={() => setShowTr(!showTr)}
+        <LyricPanel lines={lines} cur={cur} next={next} t={t} sung={sung} showRuby={showRuby} onRuby={() => setShowRuby(!showRuby)} showTr={showTr} onTr={() => setShowTr(!showTr)}
           selKey={word?.key} onPick={(li, wi) => setSel({ key: `${li}-${wi}`, word: lines[li].words[wi], line: lines[li] })}
           emptyText={now ? 'Warming up the words…' : 'Tap “Sing next”, pick a song, and the words will glow here.'}
           extra={song?.vocal_url ? [{ label: 'Vocals', on: vocalsOn, onPress: () => setMyVocals(!vocalsOn) }] : []} />

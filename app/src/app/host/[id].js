@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import { View } from 'react-native';
+import { Alert, Platform, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
-import { useSession } from '../../lib/session';
+import { api, useSession } from '../../lib/session';
 import { Avatar, Button, Scroll, Screen, Section, Switch, T, TopBar } from '../../components/ui';
 import { c } from '../../lib/theme';
 
@@ -19,8 +19,9 @@ const Row = ({ name, sub, color, children }) => (
 // Host panel: door, mic, people, closing time.
 export default function Host() {
   const { id } = useLocalSearchParams();
-  const { user, room, knocks, emit } = useSession();
+  const { user, room, knocks, emit, booths, loadBooths } = useSession();
   const [err, setErr] = useState('');
+  const saved = booths?.find((b) => b.id === id);   // saved booths stay after the lamp goes out
   const me = String(user.id);
   const isHost = room?.id === id && room.hostId === me;
   useEffect(() => { if (!isHost) router.replace(room?.id === id ? `/room/${id}` : '/'); }, [isHost, room?.id, id]);
@@ -69,8 +70,18 @@ export default function Host() {
           ))}
         </Section>
 
-        <Button kind="outline" label="Close the booth" icon="x" style={{ marginTop: 8 }}
-          onPress={() => act('close_room').then(() => router.replace('/'))} />
+        <Button kind="outline" label={saved ? 'Turn off the lamp' : 'Close the booth'} icon="x" style={{ marginTop: 8 }}
+          onPress={() => act('close_room').then(() => router.replace('/booths'))} />
+        {saved ? <T size={12} color={c.muted} style={{ textAlign: 'center' }}>Everyone leaves; the booth stays in Booths for next time.</T> : null}
+        {saved?.mine ? (
+          <Button kind="ghost" label="Delete this booth" onPress={async () => {
+            const sure = Platform.OS === 'web' ? window.confirm(`Delete "${saved.name}" for good?`) : await new Promise((ok) =>
+              Alert.alert('Delete this booth?', `"${saved.name}" will be gone for good.`, [{ text: 'Keep it', onPress: () => ok(false) }, { text: 'Delete', style: 'destructive', onPress: () => ok(true) }]));
+            if (!sure) return;
+            try { await api(`/booths/${id}`, { method: 'DELETE' }); loadBooths(); act('close_room').then(() => router.replace('/booths')); }
+            catch (e) { setErr(e.message); }
+          }} />
+        ) : null}
       </Scroll>
     </Screen>
   );

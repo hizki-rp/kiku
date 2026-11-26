@@ -1,7 +1,7 @@
 """Builds deploy/tomoshibi-hostinger.zip for Hostinger's "Upload website files" (unpacks into public_html):
 
     index.html, _expo/, assets/, .htaccess   the web app (players + /admin)
-    api/                                     PHP API, sample song, and a ready .env to fill in
+    api/                                     PHP API and a ready .env to fill in
 
 and deploy/tomoshibi.sql (all migrations in order) for phpMyAdmin → Import.
 
@@ -44,14 +44,13 @@ with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
             full = os.path.join(base, name)
             z.write(full, os.path.relpath(full, dist).replace('\\', '/'))
     api = os.path.join(ROOT, 'api')
-    for rel in ['index.php', '.htaccess', 'uploads/.htaccess', 'uploads/sample/yoru-no-eki.json',
-                'uploads/sample/yoru-no-eki.wav', 'uploads/sample/yoru-no-eki-vocal.wav']:
+    for rel in ['index.php', '.htaccess', 'uploads/.htaccess']:
         z.write(os.path.join(api, rel), 'api/' + rel)
     z.write(ENV_FILE, 'api/.env')
 shutil.rmtree(dist, ignore_errors=True)
 
 with open(os.path.join(DEPLOY, 'tomoshibi.sql'), 'w', encoding='utf8', newline='\n') as f:
-    for name in ['001_init.sql', '002_sample_song.sql', '003_vocal_track.sql']:
+    for name in ['001_init.sql', '003_vocal_track.sql', '004_srs.sql', '005_progress.sql', '006_booths.sql']:
         f.write(f'-- ===== {name} =====\n' + open(os.path.join(ROOT, 'sql', name), encoding='utf8').read() + '\n')
 
 print(f'\nWrote {out} ({os.path.getsize(out) // 1024} KB) and deploy/tomoshibi.sql')

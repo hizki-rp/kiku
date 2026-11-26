@@ -15,3 +15,7 @@ deploy/tomoshibi.sql
 db.md
 ssh.md
 deploy/admin-login.txt
+.env.local
+.ssh
+deploy/*.apk
+__pycache__/

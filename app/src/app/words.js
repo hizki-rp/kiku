@@ -1,54 +1,51 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Pressable, View } from 'react-native';
-import { useFocusEffect } from 'expo-router';
-import { api, useSession } from '../lib/session';
-import { BottomNav, Button, Empty, Icon, Scroll, Screen, Section, T } from '../components/ui';
+import { router, useFocusEffect } from 'expo-router';
+import { useSession } from '../lib/session';
+import { dueIn, isDue, nowS } from '../lib/srs';
+import { BottomNav, Button, Empty, Icon, Scroll, Screen, Section, SpeakButton, T } from '../components/ui';
 import { c } from '../lib/theme';
 
-// Words · flashcards from saved words
+// My words · spaced-repetition review of every word saved or missed anywhere in the app.
 export default function Words() {
-  const { user, signOut } = useSession();
+  const { user, signOut, words, loadWords, reviewWord, updateWord, dueCount } = useSession();
   const guest = user?.role === 'guest';
-  const [words, setWords] = useState(null);
-  const [deck, setDeck] = useState([]);       // ids of words still being learned, in review order
+  const [deck, setDeck] = useState(null);       // ids for this sitting, oldest due first; "again" cards come back a few cards later
   const [flipped, setFlipped] = useState(false);
-  const [err, setErr] = useState('');
 
-  const load = useCallback(() => {
-    if (guest) return;
-    api('/words').then((ws) => {
-      setWords(ws);
-      setDeck(ws.filter((w) => !w.known).map((w) => w.id));
-      setFlipped(false);
-    }).catch((e) => setErr(e.message));
-  }, [guest]);
-  useFocusEffect(load);
+  useFocusEffect(useCallback(() => { loadWords(); }, [loadWords]));
+  useEffect(() => {
+    if (words && !deck?.length) setDeck(words.filter((w) => isDue(w)).sort((a, b) => (a.due_at || 0) - (b.due_at || 0)).map((w) => w.id));
+  }, [words]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const card = words?.find((w) => w.id === deck[0]);
-  const setKnown = (w, known) => {
-    setWords((ws) => ws.map((x) => (x.id === w.id ? { ...x, known } : x)));
-    api(`/words/${w.id}`, { method: 'PATCH', body: { known } }).catch((e) => setErr(e.message));
+  const card = words?.find((w) => w.id === deck?.[0]);
+  const grade = (rating) => {
+    reviewWord(card, rating);
+    setDeck(([h, ...rest]) => (rating === 'again' ? [...rest.slice(0, 3), h, ...rest.slice(3)] : rest));
+    setFlipped(false);
   };
-  const again = () => { setDeck(([h, ...rest]) => [...rest, h]); setFlipped(false); };
-  const gotIt = () => { setKnown(card, true); setDeck(([, ...rest]) => rest); setFlipped(false); };
   const learned = words?.filter((w) => w.known).length || 0;
+  const next = words?.length ? words.reduce((a, b) => ((a.due_at || 0) <= (b.due_at || 0) ? a : b)) : null;
+  // Marking a word learned by hand parks it for a month; unmarking brings it back now.
+  const toggleKnown = (w) => updateWord(w, w.known
+    ? { known: false, due_at: 0, interval_days: 0, reps: 0 }
+    : { known: true, interval_days: 30, reps: Math.max(w.reps || 0, 2), due_at: nowS() + 30 * 86400 });
 
   return (
     <Screen>
       <View style={{ paddingHorizontal: 16, paddingTop: 20, gap: 4 }}>
         <T size={28} weight={900}>My words</T>
-        <T size={14} color={c.muted}>{words ? `${words.length} saved · ${learned} learned` : 'Opening your notebook…'}</T>
+        <T size={14} color={c.muted}>{words ? `${dueCount} to review · ${words.length} saved · ${learned} learned` : 'Opening your notebook…'}</T>
       </View>
       <Scroll>
-        {err ? <T size={13} color={c.accentSoft}>{err}</T> : null}
         {guest ? (
           <>
-            <Empty title="Keep the words you learn" sub="Guests can look words up in booths. Make a free account to save them as flashcards." />
+            <Empty title="Keep the words you learn" sub="Make a free account to save words and review them at the right time." />
             <Button label="Create a free account" onPress={signOut} />
           </>
         ) : card ? (
           <>
-            <Pressable onPress={() => setFlipped(!flipped)} accessibilityRole="button" accessibilityHint="Flip card"
+            <Pressable onPress={() => setFlipped(true)} disabled={flipped} accessibilityRole="button" accessibilityHint="Show the answer"
               style={{ minHeight: 260, borderRadius: 24, padding: 24, alignItems: 'center', justifyContent: 'center', gap: 8,
                 backgroundColor: flipped ? c.text : c.lyricBg, borderWidth: 1, borderColor: flipped ? c.text : c.border }}>
               {flipped ? (
@@ -58,35 +55,43 @@ export default function Words() {
                   <T size={20} weight={800} color="#000000" style={{ textAlign: 'center' }}>{card.meaning}</T>
                   {card.line_jp ? <T jp size={14} color={c.cardMuted} style={{ textAlign: 'center', marginTop: 8 }}>{card.line_jp}</T> : null}
                   {card.line_en ? <T size={13} color={c.cardMuted} style={{ textAlign: 'center' }}>{card.line_en}</T> : null}
-                  {card.booth_name ? <T size={11} color={c.cardMuted}>heard in {card.booth_name}</T> : null}
+                  {card.booth_name ? <T size={11} color={c.cardMuted}>from {card.booth_name}</T> : null}
                 </>
               ) : (
                 <>
                   <T jp size={56} weight={700}>{card.word}</T>
-                  <T size={13} color={c.muted}>Tap to flip · {deck.length} to go</T>
+                  <T size={13} color={c.muted}>Do you remember it? Tap to check · {deck.length} left</T>
                 </>
               )}
             </Pressable>
-            <View style={{ flexDirection: 'row', gap: 8 }}>
-              <Button kind="ghost" label="Again" onPress={again} style={{ flex: 1 }} />
-              <Button label="Got it" icon="check" onPress={gotIt} style={{ flex: 1 }} />
-            </View>
+            {flipped ? (
+              <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
+                <SpeakButton text={card.reading || card.word} size={48} label="Hear the word" />
+                <Button kind="ghost" label="Again" onPress={() => grade('again')} style={{ flex: 1 }} />
+                <Button label="Good" onPress={() => grade('good')} style={{ flex: 1 }} />
+                <Button kind="outline" label="Easy" onPress={() => grade('easy')} style={{ flex: 1 }} />
+              </View>
+            ) : <Button kind="white" label="Show answer" onPress={() => setFlipped(true)} />}
           </>
         ) : words?.length ? (
-          <Empty title="All caught up" sub="Every saved word is marked learned. Sing a little more tonight." />
+          <>
+            <Empty title="All caught up" sub={`Your next word comes back ${dueIn(next)}. Learn something new meanwhile.`} />
+            <Button kind="ghost" icon="learn" label="Back to Learn" onPress={() => router.replace('/')} />
+          </>
         ) : words ? (
-          <Empty title="Your notebook is empty" sub="In a booth, tap any lyric word and press the bookmark to save it here." />
+          <Empty title="Your notebook is empty" sub="Tap any word in a song, story or kanji card and press the bookmark. Words you miss in quizzes land here too." />
         ) : null}
 
         {words?.length ? (
           <Section title="Saved words">
             {words.map((w) => (
-              <Pressable key={w.id} onPress={() => setKnown(w, !w.known)} accessibilityRole="checkbox" accessibilityState={{ checked: w.known }}
+              <Pressable key={w.id} onPress={() => toggleKnown(w)} accessibilityRole="checkbox" accessibilityState={{ checked: !!w.known }}
+                accessibilityHint="Mark as learned"
                 style={{ minHeight: 56, flexDirection: 'row', alignItems: 'center', gap: 12, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border, borderRadius: 16, paddingVertical: 10, paddingHorizontal: 14 }}>
                 <T jp size={22} weight={700} style={{ minWidth: 56 }}>{w.word}</T>
                 <View style={{ flex: 1, minWidth: 0 }}>
                   <T size={14} weight={700} numberOfLines={1}>{w.meaning}</T>
-                  <T size={12} color={c.muted} numberOfLines={1}>{w.reading} · {w.romaji}</T>
+                  <T size={12} color={c.muted} numberOfLines={1}>{w.reading} · review {dueIn(w)}</T>
                 </View>
                 <View style={{ width: 28, height: 28, borderRadius: 14, alignItems: 'center', justifyContent: 'center',
                   backgroundColor: w.known ? c.accent : 'transparent', borderWidth: 1, borderColor: w.known ? c.accent : c.border }}>

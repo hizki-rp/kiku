@@ -17,6 +17,8 @@ export default function Me() {
             <T size={13} color={c.muted}>{user?.role === 'admin' ? 'Admin · keeper of the songbook' : user?.role === 'guest' ? 'Guest · joined from a link' : 'Regular at the booths'}</T>
           </View>
         </View>
+        <Button kind="ghost" icon="flag" label="Your JLPT N5 journey" onPress={() => router.push('/journey')} />
+        <Button kind="ghost" icon="bell" label="Daily reminder" onPress={() => router.push('/reminders')} />
         {user?.role === 'admin' ? (
           Platform.OS === 'web'
             ? <Button kind="white" label="Open admin songbook" icon="songbook" onPress={() => router.push('/admin')} />

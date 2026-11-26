@@ -7,14 +7,17 @@ export function wordStarts(line) {
   return line.words.map((w, i) => (typeof w.start === 'number' ? w.start : line.start + i * step));
 }
 
-// Which line is current at time t (seconds) and how many of its words have been sung.
+// Which line is being sung at time t (seconds), how many of its words have started, and the next line to come.
+// Outside a line's start–end (intro, instrumental breaks, outro) cur is -1, so screens show no stale text.
 export function lyricAt(lines, t) {
-  if (!lines?.length) return { cur: -1, sung: 0 };
-  let cur = 0;
-  for (let i = 0; i < lines.length; i++) if (lines[i].start <= t) cur = i;
-  const sung = wordStarts(lines[cur]).filter((s) => s <= t).length;
-  return { cur, sung };
+  if (!lines?.length) return { cur: -1, sung: 0, next: -1 };
+  const next = lines.findIndex((l) => l.start > t);
+  const i = (next === -1 ? lines.length : next) - 1;     // the last line that has started
+  if (i < 0 || t >= lines[i].end) return { cur: -1, sung: 0, next };
+  return { cur: i, sung: wordStarts(lines[i]).filter((s) => s <= t).length, next };
 }
+// Seconds before a line starts that it appears as a preview during an instrumental break.
+export const LEAD_IN = 2;
 
 // Mirrors validate_lyrics() in api/index.php. Returns a list of problems (empty = valid).
 export function validateLyrics(d) {
@@ -35,8 +38,8 @@ export function validateLyrics(d) {
     l.words.forEach((w, j) => {
       const wn = `${n} word ${j + 1}`;
       if (!w || !str(w.t)) return errs.push(`${wn}: "t" is required`);
-      for (const k of ['reading', 'romaji', 'meaning']) if (!str(w[k])) errs.push(`${wn} (${w.t}): "${k}" is required`);
-      if (w.note != null && typeof w.note !== 'string') errs.push(`${wn}: "note" must be a string`);
+      // reading / romaji / meaning / note are optional (imported lyrics fill them in later), but must be text
+      for (const k of ['reading', 'romaji', 'meaning', 'note']) if (w[k] != null && typeof w[k] !== 'string') errs.push(`${wn} (${w.t}): "${k}" must be text`);
       if (w.start != null && (!num(w.start) || w.start < l.start || w.start >= l.end)) errs.push(`${wn}: "start" must be inside the line`);
     });
   });

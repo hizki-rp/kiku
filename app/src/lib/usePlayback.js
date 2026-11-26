@@ -25,7 +25,7 @@ export function usePlayback(now, song, serverNow, vocals = false) {
     let live = true;
     loadLyrics(song.lyrics_url).then((d) => live && setLyrics(d)).catch(() => {});
     return () => { live = false; };
-  }, [song?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [song?.lyrics_url]); // eslint-disable-line react-hooks/exhaustive-deps -- re-synced lyrics get a new ?v= URL
 
   // Swapping vocals <-> karaoke mid-song just replaces the source; the sync loop below seeks back into place.
   useEffect(() => {

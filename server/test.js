@@ -86,6 +86,26 @@ const once = (s, ev) => within(new Promise((res) => s.once(ev, res)), `event ${e
   await closed;
   assert.equal((await emit(host, 'list_rooms')).length, 0);
 
+  // saved booths: the API signs a ticket; whoever holds one lights the booth (or walks in), the owner always hosts
+  const ticket = (extra) => {
+    const h = b64u('{"alg":"HS256","typ":"JWT"}'), b = b64u(JSON.stringify({ typ: 'booth', booth: 'b00th001', name: 'Friday N5 karaoke', level: 'N5',
+      color: '#1D4ED8', private: true, owner: '1', invite: 'abc123', exp: Date.now() / 1000 + 60, ...extra }));
+    return `${h}.${b}.${crypto.createHmac('sha256', 'test-secret').update(`${h}.${b}`).digest('base64url')}`;
+  };
+  const asLogin = connect(ticket());
+  assert.equal((await once(asLogin, 'connect_error')).message, 'unauthorized');   // a booth ticket is not a login
+  asLogin.close();
+  assert.match((await emit(guest, 'light_room', { ticket: ticket({ exp: 1 }) })).error, /expired/);
+  assert.match((await emit(guest, 'light_room', { ticket: token(9, 'x') })).error, /expired/);   // a login is not a booth ticket
+  const lit = (await emit(guest, 'light_room', { ticket: ticket() })).room;            // invited guest lights it first
+  assert.deepEqual([lit.id, lit.name, lit.knock, lit.hostId, lit.invite], ['b00th001', 'Friday N5 karaoke', true, '2', 'abc123']);
+  const ownerIn = (await emit(host, 'light_room', { ticket: ticket() })).room;         // owner arrives: walks in and hosts
+  assert.equal(ownerIn.hostId, '1'); assert.equal(ownerIn.members.length, 2);
+  await emit(guest, 'leave_room', { roomId: 'b00th001' });
+  await emit(host, 'leave_room', { roomId: 'b00th001' });
+  assert.equal((await emit(host, 'list_rooms')).length, 0);                            // lamp out when empty...
+  assert.equal((await emit(host, 'light_room', { ticket: ticket() })).room.id, 'b00th001');   // ...and it relights with the same id
+
   host.close(); guest.close(); io.close(); server.close();
   console.log('ok');
 })().catch((e) => { console.error(e); process.exit(1); });

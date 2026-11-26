@@ -1,9 +1,13 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { AccessibilityInfo, Animated, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Circle, Defs, LinearGradient, Path, Polygon, RadialGradient, Rect, Stop } from 'react-native-svg';
 import { router, usePathname } from 'expo-router';
 import { c, font, fontFor, hasKanji, pill, pillText } from '../lib/theme';
+import { options, shuffle } from '../lib/n5';
+import { LEAD_IN } from '../lib/lyrics';
+import { say } from '../lib/speech';
+import { useSession } from '../lib/session';
 
 // ---- icons (stroke style matching the export) ----
 const ICONS = {
@@ -27,6 +31,11 @@ const ICONS = {
   play: <Path d="M7 4l13 8-13 8z" />,
   pause: <><Path d="M8 4v16" /><Path d="M16 4v16" /></>,
   skip: <><Path d="M5 4l10 8-10 8z" /><Path d="M19 5v14" /></>,
+  learn: <><Path d="M2 4h6a4 4 0 0 1 4 4v13a3 3 0 0 0-3-3H2z" /><Path d="M22 4h-6a4 4 0 0 0-4 4v13a3 3 0 0 1 3-3h7z" /></>,
+  speaker: <><Path d="M11 5L6 9H2v6h4l5 4z" /><Path d="M15.5 8.5a5 5 0 0 1 0 7" /><Path d="M19 5a10 10 0 0 1 0 14" /></>,
+  stop: <Rect x="6" y="6" width="12" height="12" rx="2" />,
+  bell: <><Path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" /><Path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" /></>,
+  flag: <><Path d="M4 22V4" /><Path d="M4 4h13l-2 4 2 4H4" /></>,
   users: <><Circle cx="9" cy="8" r="3.5" /><Path d="M2 20c1-3.5 3.8-5 7-5s6 1.5 7 5" /><Path d="M16 4.5a3.5 3.5 0 0 1 0 7" /><Path d="M18 15c2 .6 3.4 2.2 4 5" /></>,
 };
 export function Icon({ name, size = 22, color = c.text, fill = 'none', width = 2 }) {
@@ -157,22 +166,27 @@ export function AvatarStack({ members, hostId }) {
 }
 
 // ---- booths ----
+// A lit booth (room from the socket server) or a saved booth whose lamp is off (room.lit false: nobody inside right now).
 export function BoothCard({ room, onPress }) {
+  const off = room.lit === false;
+  const status = off
+    ? (room.mine ? 'Lamp off · tap to light it' : room.knock ? `Lamp off · only ${room.owner_name} can light it` : 'Lamp off · tap to light it')
+    : room.nowTitle ? `${room.nowSinger} · ${room.nowTitle}` : 'Warming up, no one on the mic';
   return (
-    <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={`${room.name}, ${room.count} inside`}
+    <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={`${room.name}, ${off ? 'lamp off' : `${room.count} inside`}${room.knock ? ', private' : ', open to anyone'}`}
       style={({ pressed }) => ({ backgroundColor: c.surface, borderRadius: 20, borderWidth: 1, borderColor: c.border, padding: 14,
         flexDirection: 'row', gap: 14, alignItems: 'center', opacity: pressed ? 0.85 : 1 })}>
-      <View style={{ width: 56, height: 56, borderRadius: 16, backgroundColor: room.color, alignItems: 'center', justifyContent: 'center' }}>
+      <View style={{ width: 56, height: 56, borderRadius: 16, backgroundColor: room.color, alignItems: 'center', justifyContent: 'center', opacity: off ? 0.35 : 1 }}>
         <Icon name="lamp" size={26} color="#FFFFFF" />
       </View>
       <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
         <T size={16} weight={700} numberOfLines={1}>{room.name}</T>
-        <T size={13} color={c.muted} numberOfLines={1}>
-          {room.nowTitle ? `${room.nowSinger} · ${room.nowTitle}` : 'Warming up — no one on the mic'}
-        </T>
+        <T size={13} color={c.muted} numberOfLines={1}>{status}</T>
         <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center', marginTop: 2 }}>
           <Tag>{room.level}</Tag>
-          <T size={12} color={c.muted}>{room.count} inside · host {room.hostName}</T>
+          <T size={12} color={c.muted} numberOfLines={1}>
+            {off ? `${room.mine ? 'Your' : `${room.owner_name}'s`} booth` : `${room.count} inside · host ${room.hostName}`}{room.knock ? ' · private' : ' · open'}
+          </T>
         </View>
       </View>
       {room.knock ? <Icon name="lock" size={18} color={c.muted} /> : null}
@@ -201,11 +215,11 @@ export function WordChip({ word, current, color, selected, showRuby, onPress }) 
   );
 }
 
-// state: 'past' | 'current' | 'next'
+// state: 'past' | 'current' | 'next' | 'read' (a story sentence: small, full brightness)
 export function LyricLine({ line, state, sung = 0, showRuby, showTr, isSelected, onPick }) {
   const current = state === 'current';
   return (
-    <View style={{ opacity: current ? 1 : 0.75 }}>
+    <View style={{ opacity: current || state === 'read' ? 1 : 0.75 }}>
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', alignItems: 'flex-end', rowGap: 2, columnGap: 4 }}>
         {line.words.map((w, wi) => (
           <WordChip key={wi} word={w} current={current} showRuby={showRuby} selected={isSelected?.(wi)} onPress={() => onPick?.(wi)}
@@ -219,8 +233,10 @@ export function LyricLine({ line, state, sung = 0, showRuby, showTr, isSelected,
 
 // Lyric screen: toggles + previous / current / next line. Shared by booths and the Songbook player.
 // extra: more toggles shown before Furigana/English, e.g. [{ label: 'Vocals', on, onPress }].
-export function LyricPanel({ lines, cur, sung, showRuby, onRuby, showTr, onTr, selKey, onPick, emptyText, extra = [] }) {
+// During intros and instrumental breaks (cur -1) it shows ♪ and, LEAD_IN seconds ahead, the line that's coming.
+export function LyricPanel({ lines, cur, next = -1, t = 0, sung, showRuby, onRuby, showTr, onTr, selKey, onPick, emptyText, extra = [] }) {
   const shown = cur < 0 ? [] : [cur - 1, cur, cur + 1].filter((i) => i >= 0 && i < lines.length);
+  const wait = next >= 0 ? lines[next].start - t : 0;
   return (
     <View style={{ marginTop: 14, marginHorizontal: 16, backgroundColor: c.lyricBg, borderWidth: 1, borderColor: c.border, borderRadius: 20,
       paddingTop: 14, paddingHorizontal: 14, paddingBottom: 16, gap: 12 }}>
@@ -232,7 +248,14 @@ export function LyricPanel({ lines, cur, sung, showRuby, onRuby, showTr, onTr, s
       {shown.length ? shown.map((li) => (
         <LyricLine key={li} line={lines[li]} state={li < cur ? 'past' : li === cur ? 'current' : 'next'} sung={sung}
           showRuby={showRuby} showTr={showTr} isSelected={(wi) => selKey === `${li}-${wi}`} onPick={(wi) => onPick(li, wi)} />
-      )) : <T size={15} color={c.muted} style={{ textAlign: 'center', paddingVertical: 28 }}>{emptyText}</T>}
+      )) : lines.length ? (
+        <View style={{ alignItems: 'center', gap: 10, paddingVertical: 12 }} accessibilityLiveRegion="polite">
+          <T size={26} color={c.muted} accessibilityLabel="Instrumental">♪</T>
+          {next >= 0 && wait <= LEAD_IN
+            ? <LyricLine line={lines[next]} state="next" showRuby={showRuby} showTr={showTr} isSelected={(wi) => selKey === `${next}-${wi}`} onPick={(wi) => onPick(next, wi)} />
+            : <T size={13} color={c.muted}>{next >= 0 ? `Singing starts in ${Math.ceil(wait)} s` : 'End of the song'}</T>}
+        </View>
+      ) : <T size={15} color={c.muted} style={{ textAlign: 'center', paddingVertical: 28 }}>{emptyText}</T>}
     </View>
   );
 }
@@ -241,7 +264,7 @@ export function LyricPanel({ lines, cur, sung, showRuby, onRuby, showTr, onTr, s
 export function MeaningCard({ word, saved, onSave }) {
   return (
     <View style={{ marginTop: 12, marginHorizontal: 16, backgroundColor: c.text, borderRadius: 16, paddingVertical: 12, paddingHorizontal: 14, flexDirection: 'row', gap: 12, alignItems: 'center' }}>
-      <T jp size={32} weight={700} color="#000000" style={{ minWidth: 64, textAlign: 'center' }}>{word.t}</T>
+      <T jp size={word.t.length > 3 ? 22 : 32} weight={700} color="#000000" style={{ minWidth: 64, maxWidth: '40%', textAlign: 'center' }}>{word.t}</T>
       <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
         <T size={13} color={c.cardMuted}>{word.reading} · {word.romaji}</T>
         <T size={15} weight={700} color="#000000">{word.meaning}</T>
@@ -320,17 +343,26 @@ export function DiscoLights({ on }) {
 }
 
 // ---- nav ----
-const TABS = [['/', 'Booths', 'booths'], ['/songbook', 'Songbook', 'songbook'], ['/words', 'My words', 'words'], ['/me', 'Me', 'me']];
+const TABS = [['/', 'Learn', 'learn'], ['/songbook', 'Songs', 'songbook'], ['/booths', 'Booths', 'booths'], ['/words', 'My words', 'words'], ['/me', 'Me', 'me']];
 export function BottomNav() {
   const path = usePathname();
+  const { dueCount } = useSession();
   return (
     <View style={{ flexDirection: 'row', borderTopWidth: 1, borderTopColor: c.border, backgroundColor: c.surface2, paddingTop: 6, paddingBottom: 10 }}>
       {TABS.map(([href, label, icon]) => {
         const on = path === href;
         return (
           <Pressable key={href} onPress={() => router.replace(href)} accessibilityRole="tab" accessibilityState={{ selected: on }}
+            accessibilityLabel={href === '/words' && dueCount ? `${label}, ${dueCount} to review` : label}
             style={{ flex: 1, minHeight: 48, alignItems: 'center', justifyContent: 'center', gap: 3 }}>
-            <Icon name={icon} size={22} color={on ? c.text : c.muted} />
+            <View>
+              <Icon name={icon} size={22} color={on ? c.text : c.muted} />
+              {href === '/words' && dueCount ? (
+                <View style={{ position: 'absolute', top: -5, right: -11, minWidth: 18, height: 18, borderRadius: 9, paddingHorizontal: 4, backgroundColor: c.accent, alignItems: 'center', justifyContent: 'center' }}>
+                  <T size={10} weight={800}>{dueCount > 99 ? '99+' : dueCount}</T>
+                </View>
+              ) : null}
+            </View>
             <T size={11} weight={on ? 700 : 400} color={on ? c.text : c.muted}>{label}</T>
           </Pressable>
         );
@@ -391,3 +423,75 @@ export const Section = ({ title, children, right }) => (
 );
 
 export const Scroll = (p) => <ScrollView {...p} contentContainerStyle={[{ padding: 16, gap: 16 }, p.contentContainerStyle]} keyboardShouldPersistTaps="handled" />;
+
+// ---- learning ----
+export function SpeakButton({ text, slow, size = 44, label = 'Listen' }) {
+  return (
+    <Pressable onPress={() => say(text, slow)} accessibilityRole="button" accessibilityLabel={label}
+      style={({ pressed }) => ({ width: size, height: size, borderRadius: size / 2, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border,
+        alignItems: 'center', justifyContent: 'center', opacity: pressed ? 0.7 : 1 })}>
+      <Icon name="speaker" size={Math.round(size * 0.45)} />
+    </Pressable>
+  );
+}
+
+// Multiple-choice drill: prompt(item) on top, four answers below. Misses come back a few cards later; the deck never runs out.
+// `items` must be stable (useMemo): a new array restarts the drill. onCard(item) runs as each card appears (e.g. to play its sound).
+// onMiss(item) runs on a wrong answer (e.g. to send the word to My words for review); onAnswer(item, right) on every answer.
+export function Quiz({ items, prompt, answer, reveal, onCard, onMiss, onAnswer, big }) {
+  const [deck, setDeck] = useState([]);
+  const [turn, setTurn] = useState(0);          // bumps on every card, so a repeated item still counts as new
+  const [picked, setPicked] = useState(null);
+  const [score, setScore] = useState([0, 0]);
+  useEffect(() => { setDeck(shuffle(items)); setPicked(null); setScore([0, 0]); setTurn((n) => n + 1); }, [items]);
+  const item = deck[0];
+  const right = item ? answer(item) : null;
+  const opts = useMemo(() => (item ? options(items, item, answer) : []), [item, turn]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (item) onCard?.(item); }, [item, turn]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const pick = (o) => {
+    if (picked != null) return;
+    setPicked(o);
+    setScore(([r, n]) => [r + (o === right ? 1 : 0), n + 1]);
+    onAnswer?.(item, o === right);
+    if (o !== right) onMiss?.(item);
+  };
+  const next = () => {
+    setDeck(([h, ...rest]) => (picked === right ? (rest.length ? rest : shuffle(items)) : [...rest.slice(0, 3), h, ...rest.slice(3)]));
+    setPicked(null);
+    setTurn((n) => n + 1);
+  };
+  if (!item) return null;
+  return (
+    <View style={{ gap: 12 }}>
+      <T size={13} color={c.muted}>{score[1] ? `${score[0]} of ${score[1]} right` : 'Pick the right answer'}</T>
+      <View style={{ minHeight: 170, borderRadius: 24, backgroundColor: c.lyricBg, borderWidth: 1, borderColor: c.border, padding: 20, alignItems: 'center', justifyContent: 'center', gap: 8 }}>
+        {prompt(item)}
+      </View>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+        {opts.map((o) => {
+          const state = picked == null ? null : o === right ? 'right' : o === picked ? 'wrong' : null;
+          const fg = state === 'right' ? '#000000' : c.text;
+          return (
+            <Pressable key={o} onPress={() => pick(o)} accessibilityRole="button"
+              accessibilityLabel={state ? `${o}, ${state === 'right' ? 'correct' : 'wrong'}` : o}
+              style={({ pressed }) => ({ flexBasis: '45%', flexGrow: 1, minHeight: 56, borderRadius: 16, borderWidth: 1, paddingHorizontal: 10, paddingVertical: 8,
+                flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, opacity: pressed ? 0.8 : 1,
+                backgroundColor: state === 'right' ? c.text : state === 'wrong' ? c.accent : c.surface,
+                borderColor: state === 'right' ? c.text : state === 'wrong' ? c.accent : c.border })}>
+              {state ? <Icon name={state === 'right' ? 'check' : 'x'} size={16} color={fg} /> : null}
+              <T size={big ? 24 : 15} weight={700} color={fg} style={{ textAlign: 'center', flexShrink: 1 }}>{o}</T>
+            </Pressable>
+          );
+        })}
+      </View>
+      {picked != null ? (
+        <>
+          {reveal?.(item)}
+          {picked !== right && onMiss ? <T size={12} color={c.muted} style={{ textAlign: 'center' }}>Added to My words. It will come back for review.</T> : null}
+          <Button label="Next" onPress={next} />
+        </>
+      ) : null}
+    </View>
+  );
+}
