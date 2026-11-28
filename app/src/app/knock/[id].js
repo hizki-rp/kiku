@@ -5,10 +5,11 @@ import { useSession } from '../../lib/session';
 import { Button, Glow, Screen, T, TopBar } from '../../components/ui';
 import { c } from '../../lib/theme';
 
-// Knock · waiting room. Admission comes from the host via the server.
+// Knock · the booth's door, reached only by tapping a booth (or opening a link to it). An open booth lets you straight in;
+// a private one waits here until the host admits you. Leaving this page while waiting takes your knock back.
 export default function Knock() {
-  const { id, code } = useLocalSearchParams();   // code: invite from a shared link, skips the knock
-  const { emit, enterRoom, rooms, booths, lightBooth, notice, setNotice, status } = useSession();
+  const { id } = useLocalSearchParams();
+  const { knock, stopKnocking, rooms, booths, lightBooth, notice, setNotice, status } = useSession();
   const [phase, setPhase] = useState('knocking');   // knocking | waiting | approved | declined | closed
   const [err, setErr] = useState('');
   const phaseRef = useRef(phase);
@@ -16,18 +17,18 @@ export default function Knock() {
   const saved = booths?.find((b) => b.id === id);
   const booth = rooms.find((r) => r.id === id) || saved;
 
-  // Saved booth you may enter (yours, open to anyone, or an invite link): walk straight in, lighting the lamp if it's off.
+  // Saved booth you may enter (yours, or open to anyone): walk straight in, lighting the lamp if it's off.
   // Otherwise knock while it's lit (private booths), or explain that only its owner can light it.
   useEffect(() => {
     if (status !== 'online' || phaseRef.current !== 'knocking') return;
     let ticketErr = null;
     (async () => {
-      try { await lightBooth(id, code); return router.replace(`/room/${id}`); }
+      try { await lightBooth(id); return router.replace(`/room/${id}`); }
       catch (e) { ticketErr = e; }
       if (!/Private booth|no longer exists/.test(ticketErr.message)) { setErr(ticketErr.message); return setPhase('closed'); }
-      emit('request_entry', { roomId: id, invite: code })
+      knock(id)
         .then((r) => {
-          if (r.status === 'inside') { enterRoom(r.room); router.replace(`/room/${id}`); }
+          if (r.status === 'inside') router.replace(`/room/${id}`);
           else setPhase('waiting');
         })
         .catch((e) => {
@@ -35,7 +36,7 @@ export default function Knock() {
           setPhase('closed');
         });
     })();
-  }, [id, code, status, emit, enterRoom, lightBooth]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [id, status, knock, lightBooth]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (notice?.roomId !== id) return;
@@ -46,7 +47,7 @@ export default function Knock() {
   }, [notice, id, setNotice]);
 
   // Leaving while still waiting withdraws the knock.
-  useEffect(() => () => { if (phaseRef.current === 'waiting') emit('cancel_entry', { roomId: id }).catch(() => {}); }, [id, emit]);
+  useEffect(() => () => { if (phaseRef.current === 'waiting') stopKnocking(id); }, [id, stopKnocking]);
 
   const copy = {
     knocking: ['Knocking…', 'Finding the door.'],

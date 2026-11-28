@@ -1,6 +1,7 @@
 // Run: npm test   (plain node, no framework)
 import assert from 'node:assert';
-import { KANJI, STORIES } from './n5.js';
+import { KANJI } from './n5.js';
+import { CHAPTERS } from './story.js';
 import { RULES, addDays, answered, bump, addDone, checklist, emptyProgress, mergeProgress, milestones, mission, pace, streak, week, daysTo } from './journey.js';
 
 const T = '2026-11-26';   // a Thursday
@@ -18,13 +19,14 @@ const words = [
   { word: '駅', interval_days: 8 }, { word: '水', interval_days: 3 }, { word: '山', interval_days: 1, known: true },
   { word: KANJI[0].ex.t, interval_days: 30 },
 ];
-p = addDone(addDone(p, 'stories', STORIES[0].id), 'songs', 10);
+p = addDone(addDone(p, 'stories', CHAPTERS[0].id), 'songs', 10);
 p = addDone(p, 'songs', 999);   // a deleted song doesn't count
 let c = checklist(p, words, [10, 4]);
 assert.equal(c.by.hiragana.current, 1); assert.equal(c.by.hiragana.target, 104); assert.equal(c.by.katakana.target, 104);
 assert.equal(c.by.words.current, 3);                      // 8 days, marked known, 30 days; not the 3-day one
 assert.equal(c.by.kanji.current, 2);                      // KANJI[0] and 駅, via their mastered example words
-assert.deepEqual([c.by.stories.current, c.by.songs.current, c.by.songs.target], [1, 1, 2]);
+assert.deepEqual([c.by.stories.current, c.by.stories.target, c.by.songs.current, c.by.songs.target], [1, CHAPTERS.length, 1, 2]);
+assert.deepEqual([c.by.test.current, checklist({ ...p, test: 150 }, words, [10, 4]).by.test.done], [0, true]);   // best score, capped at the target
 assert.ok(c.pct >= 0 && c.pct < 100 && !c.items.every((i) => i.done));
 
 // milestones unlock from their parts; N5 Complete needs everything
@@ -43,6 +45,7 @@ assert.deepEqual(m.convos.sort(), ['konbini', 'ramen']);
 assert.deepEqual(m.learned, { 'ア': 2, 'イ': 2 });
 assert.equal(m.days[T].reviews, 5);
 assert.equal(m.plan.days, 60);   // the newer plan wins
+assert.equal(mergeProgress({ ...a, test: 90 }, { ...b, test: 60 }).test, 90);   // best practice-test score wins
 
 // pace: gentle words, never a guilt message
 assert.equal(pace(null, 10, T).status, 'free');

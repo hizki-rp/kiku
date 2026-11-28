@@ -4,7 +4,8 @@ import { router } from 'expo-router';
 import { BottomNav, Button, Icon, Scroll, Screen, Section, T } from '../components/ui';
 import { Bar, GoalPicker, MissionCard } from '../components/journey';
 import { useJourney } from '../lib/useJourney';
-import { KANJI, STORIES } from '../lib/n5';
+import { KANJI } from '../lib/n5';
+import { CHAPTERS, nextChapter } from '../lib/story';
 import { useSession } from '../lib/session';
 import { c } from '../lib/theme';
 
@@ -15,7 +16,7 @@ const STUDY = [
   { href: '/kanji', glyph: '日', title: 'Kanji', sub: `${KANJI.length} N5 kanji with their readings` },
   { href: '/listening', icon: 'headphones', title: 'Listening', sub: 'Hear a word or sentence, then pick what it means' },
   { href: '/speaking', icon: 'mic', title: 'Speaking', sub: 'Listen, record yourself, then compare' },
-  { href: '/reading', icon: 'learn', title: 'Reading', sub: `${STORIES.length} short stories with furigana` },
+  { href: '/practice', icon: 'flag', title: 'Practice test', sub: 'JLPT N5 style, about 5 minutes' },
 ];
 const PRACTISE = [
   { href: '/songbook', icon: 'songbook', title: 'Learn a song', sub: 'Tap any lyric to see what it means, and save its words' },
@@ -59,14 +60,32 @@ function JourneyCard() {
   const { c: list, ms, next } = useJourney();
   const stage = next ? ms.indexOf(next) + 1 : ms.length;
   return (
-    <Pressable onPress={() => router.push('/journey')} accessibilityRole="button" accessibilityLabel={`Your JLPT N5 journey, ${list.pct} percent`}
+    <Pressable onPress={() => router.push('/journey')} accessibilityRole="button" accessibilityLabel={`You're ${list.pct} percent ready for the JLPT N5`}
       style={({ pressed }) => ({ backgroundColor: c.surface, borderWidth: 1, borderColor: c.border, borderRadius: 20, padding: 14, gap: 8, opacity: pressed ? 0.85 : 1 })}>
       <View style={{ flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between' }}>
-        <T size={15} weight={800}>JLPT N5 journey</T>
-        <T size={22} weight={900}>{list.pct}%</T>
+        <T size={15} weight={800}>{`You're ${list.pct}% ready for the N5`}</T>
+        <Icon name="flag" size={18} color={c.muted} />
       </View>
       <Bar ratio={list.pct / 100} />
       <T size={12} color={c.muted}>{next ? `Stage ${stage} of ${ms.length}: ${next.title} · ${Math.round(next.ratio * 100)}%` : 'N5 complete! Next: the N4 bridge'}</T>
+    </Pressable>
+  );
+}
+
+// The story is the main path: the next chapter, one tap away.
+function StoryCard() {
+  const { progress } = useSession();
+  const i = nextChapter(progress.stories);
+  const ch = CHAPTERS[i < 0 ? 0 : i];
+  return (
+    <Pressable onPress={() => router.push(i < 0 ? '/reading' : `/reading?ch=${ch.id}`)} accessibilityRole="button"
+      accessibilityLabel={i < 0 ? 'The story: finished. Read it again' : `The story, chapter ${ch.n}: ${ch.en}`}
+      style={({ pressed }) => ({ backgroundColor: c.surface, borderWidth: 1, borderColor: c.accent, borderRadius: 20, padding: 16, gap: 6, opacity: pressed ? 0.85 : 1 })}>
+      <T size={12} weight={800} color={c.accentSoft}>{i < 0 ? 'THE STORY · FINISHED' : `THE STORY · CHAPTER ${ch.n} OF ${CHAPTERS.length}`}</T>
+      <T jp size={22} weight={800}>{i < 0 ? 'ともしび' : ch.title}</T>
+      <T size={13} color={c.muted}>{i < 0 ? 'Read any chapter again, or sing in a booth.' : `${ch.en} · learn ${ch.grammar.point}`}</T>
+      <Bar ratio={(i < 0 ? CHAPTERS.length : i) / CHAPTERS.length} />
+      <T size={14} weight={800} style={{ marginTop: 4 }}>{i < 0 ? 'Open the story' : i === 0 ? 'Start the story →' : 'Continue →'}</T>
     </Pressable>
   );
 }
@@ -96,10 +115,11 @@ export default function Learn() {
             <Icon name="bell" size={22} />
           </Pressable>
         </View>
-        <T size={14} color={c.muted}>JLPT N5 · start with hiragana, then learn a song and sing it with friends.</T>
+        <T size={14} color={c.muted}>JLPT N5 · follow the story, learn songs, then sing them with friends.</T>
       </View>
       <Scroll>
         <GoalSetup />
+        <StoryCard />
         <MissionCard />
         <JourneyCard />
         <Section title="Study">

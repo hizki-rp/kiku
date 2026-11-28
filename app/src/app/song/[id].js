@@ -23,6 +23,7 @@ export default function Song() {
   const [lyrics, setLyrics] = useState(null);
   const [showTr, setShowTr] = useState(true);
   const [showRuby, setShowRuby] = useState(true);
+  const [showRomaji, setShowRomaji] = useState(true);   // on by default so beginners can sing before they read kana
   const [sel, setSel] = useState(null);
   const [msg, setMsg] = useState('');
   const [barW, setBarW] = useState(1);
@@ -110,7 +111,7 @@ export default function Song() {
           </View>
         </View>
 
-        <LyricPanel lines={lines} cur={cur} next={next} t={t} sung={status.playing || t > 0 ? sung : 0} showRuby={showRuby} onRuby={() => setShowRuby(!showRuby)}
+        <LyricPanel lines={lines} cur={cur} next={next} t={t} sung={status.playing || t > 0 ? sung : 0} showRuby={showRuby} onRuby={() => setShowRuby(!showRuby)} showRomaji={showRomaji} onRomaji={() => setShowRomaji(!showRomaji)}
           showTr={showTr} onTr={() => setShowTr(!showTr)} selKey={word?.key}
           onPick={(li, wi) => setSel({ key: `${li}-${wi}`, word: lines[li].words[wi], line: lines[li] })}
           emptyText="Loading the words…" />

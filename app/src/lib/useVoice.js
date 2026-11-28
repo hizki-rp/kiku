@@ -35,9 +35,26 @@ export function setIceServers(list) { if (Array.isArray(list) && list.length) IC
 const plainDesc = (d) => ({ type: d.type, sdp: d.sdp });
 const plainCand = (c) => ({ candidate: c.candidate, sdpMid: c.sdpMid, sdpMLineIndex: c.sdpMLineIndex });
 
+// How late a person's voice reaches us over a direct link: half the round trip, plus our jitter buffer
+// (measured since the last check), plus ~40 ms to capture and encode it. Seconds, or null before the link reports.
+async function directDelay(p) {
+  const report = await p.pc.getStats().catch(() => null);
+  if (!report) return null;
+  let rtt = null, jbd = 0, jbn = 0;
+  report.forEach((x) => {
+    if (x.type === 'candidate-pair' && x.nominated && x.state === 'succeeded' && typeof x.currentRoundTripTime === 'number') rtt = x.currentRoundTripTime;
+    if (x.type === 'inbound-rtp' && (x.kind || x.mediaType) === 'audio') { jbd = x.jitterBufferDelay || 0; jbn = x.jitterBufferEmittedCount || 0; }
+  });
+  const [d0, n0] = p.jb || [0, 0];
+  p.jb = [jbd, jbn];
+  return rtt == null ? null : rtt / 2 + (jbn > n0 ? (jbd - d0) / (jbn - n0) : 0.05) + 0.04;
+}
+
 // serverSaysOn: my member.voice flag from room_state (undefined while unknown).
 // sendRaw: fire-and-forget socket emit (volatile) for the relay's PCM chunks.
-export function useVoice(roomId, emit, subscribe, serverSaysOn, sendRaw) {
+// onlyHear: a userId when the host's "only the singer" is on (everyone else is silenced on our side); forceMute: that's not us.
+// serverNow: the shared clock, to time relay chunks. Returns delays: userId -> seconds their voice takes to reach us.
+export function useVoice(roomId, emit, subscribe, serverSaysOn, sendRaw, { onlyHear = null, forceMute = false, serverNow } = {}) {
   const [state, setState] = useState('off');   // off | joining | on
   const [muted, setMuted] = useState(false);
   const [error, setError] = useState('');
@@ -49,6 +66,15 @@ export function useVoice(roomId, emit, subscribe, serverSaysOn, sendRaw) {
   const ctx = useRef(null);                     // Web Audio: plays remote voices + captures PCM for the relay
   const capture = useRef(null);
   const nextAt = useRef({});                    // relay playback schedule per sender
+  const onlyHearRef = useRef(onlyHear);
+  const delayRef = useRef({});                  // smoothed voice delay per person (seconds)
+  const [delays, setDelays] = useState({});
+  const noteDelay = useCallback((id, v) => {
+    if (v == null || !Number.isFinite(v)) return;
+    v = Math.min(1.5, Math.max(0, v));
+    const old = delayRef.current[id];
+    delayRef.current[id] = old == null ? v : old * 0.8 + v * 0.2;
+  }, []);
 
   const setLink = useCallback((id, v) => {
     if (linksRef.current[id] === v) return;
@@ -70,6 +96,7 @@ export function useVoice(roomId, emit, subscribe, serverSaysOn, sendRaw) {
       peers.current.delete(id);
     }
     delete nextAt.current[id];
+    delete delayRef.current[id];
     setLink(id, null);
   }, [setLink]);
 
@@ -82,6 +109,9 @@ export function useVoice(roomId, emit, subscribe, serverSaysOn, sendRaw) {
     local.current.getTracks().forEach((t) => pc.addTrack(t, local.current));
     pc.addEventListener('icecandidate', (e) => e.candidate && send(id, { candidate: plainCand(e.candidate) }));
     pc.addEventListener('track', (e) => {
+      // keep their tracks so "only the singer" can silence them on our side (a disabled remote track plays silence)
+      p.tracks = [...(p.tracks || []), e.track];
+      e.track.enabled = !onlyHearRef.current || onlyHearRef.current === id;
       if (Platform.OS !== 'web') return;   // native plays remote audio tracks by itself
       const stream = e.streams[0];
       // Chrome only feeds a remote stream into Web Audio while a (muted) media element is also playing it.
@@ -104,10 +134,11 @@ export function useVoice(roomId, emit, subscribe, serverSaysOn, sendRaw) {
   const flush = async (p) => { for (const c of p.pending.splice(0)) await p.pc.addIceCandidate(RTC.cand(c)).catch(() => {}); };
 
   // Relay playback: schedule each 16 kHz chunk right after the previous one from the same person.
-  const playPcm = useCallback((from, buf) => {
+  const playPcm = useCallback((from, buf, sentAt) => {
     const ac = ctx.current, link = linksRef.current[from];
     if (!ac || !link || link === 'direct') return;   // not on voice with them, or the direct link carries their voice
     if (link === 'connecting') setLink(from, 'relay');  // they gave up on direct first: answer in kind
+    if (onlyHearRef.current && from !== onlyHearRef.current) return;   // "only the singer" is on
     const bytes = buf instanceof ArrayBuffer ? buf : buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
     const pcm = new Int16Array(bytes);
     if (!pcm.length) return;
@@ -118,10 +149,12 @@ export function useVoice(roomId, emit, subscribe, serverSaysOn, sendRaw) {
     node.connect(ac.destination);
     const now = ac.currentTime;
     let at = nextAt.current[from] || 0;
-    if (at < now + 0.05 || at > now + 1) at = now + 0.15;   // (re)start with a small jitter buffer
+    // (re)start with a small jitter buffer, and never let a backlog build up: past 0.4 s behind, jump back to live
+    if (at < now + 0.05 || at > now + 0.4) at = now + 0.12;
     node.start(at);
     nextAt.current[from] = at + ab.duration;
-  }, [setLink]);
+    if (sentAt && serverNow) noteDelay(from, (serverNow() - sentAt) / 1000 + ab.duration + (at - now));
+  }, [setLink, noteDelay, serverNow]);
 
   useEffect(() => {
     if (!VOICE_SUPPORTED) return;
@@ -149,7 +182,7 @@ export function useVoice(roomId, emit, subscribe, serverSaysOn, sendRaw) {
       } catch (e) { console.warn('voice signal', e); }
     });
     const offLeft = subscribe('voice_left', ({ userId }) => drop(userId));
-    const offPcm = subscribe('voice_pcm', ({ from, pcm }) => playPcm(from, pcm));
+    const offPcm = subscribe('voice_pcm', ({ from, pcm, at }) => playPcm(from, pcm, at));
     return () => { offSignal(); offLeft(); offPcm(); };
   }, [subscribe, peer, send, drop, playPcm]);
 
@@ -163,6 +196,8 @@ export function useVoice(roomId, emit, subscribe, serverSaysOn, sendRaw) {
     ctx.current?.close().catch(() => {});
     ctx.current = null;
     nextAt.current = {};
+    delayRef.current = {};
+    setDelays({});
     setState('off'); setMuted(false); mutedRef.current = false;
   }, [drop]);
 
@@ -193,11 +228,11 @@ export function useVoice(roomId, emit, subscribe, serverSaysOn, sendRaw) {
         for (let j = a; j < b; j++) sum += input[j];
         out[i] = Math.max(-32768, Math.min(32767, Math.round((sum / (b - a)) * 32767)));
       }
-      sendRaw('voice_pcm', { roomId, to, pcm: out.buffer });
+      sendRaw('voice_pcm', { roomId, to, pcm: out.buffer, at: serverNow?.() });
     };
     src.connect(proc); proc.connect(silent); silent.connect(ac.destination);
     capture.current = { src, proc };
-  }, [roomId, sendRaw]);
+  }, [roomId, sendRaw, serverNow]);
 
   const join = useCallback(async () => {
     if (!VOICE_SUPPORTED) { setError('Voice chat needs the Tomoshibi app or the web version (not Expo Go)'); return false; }
@@ -230,8 +265,6 @@ export function useVoice(roomId, emit, subscribe, serverSaysOn, sendRaw) {
 
   const toggleMute = useCallback(() => {
     const next = !muted;
-    local.current?.getAudioTracks().forEach((t) => { t.enabled = !next; });
-    mutedRef.current = next;
     setMuted(next);
     if (!next) ctx.current?.resume().catch(() => {});   // a tap: good moment to make sure audio is unlocked
     emit('voice_mute', { roomId, muted: next }).catch(() => {});
@@ -251,8 +284,34 @@ export function useVoice(roomId, emit, subscribe, serverSaysOn, sendRaw) {
     return () => clearTimeout(t);
   }, [state, serverSaysOn]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // The mic is open only when we're not muted and the host's "only the singer" isn't silencing us.
+  useEffect(() => {
+    const off = muted || forceMute;
+    local.current?.getAudioTracks().forEach((t) => { t.enabled = !off; });
+    mutedRef.current = off;
+  }, [muted, forceMute, state]);
+  // "Only the singer": silence everyone else on our side too, so a mic left open elsewhere still can't disturb.
+  useEffect(() => {
+    onlyHearRef.current = onlyHear;
+    for (const [id, p] of peers.current) p.tracks?.forEach((t) => { t.enabled = !onlyHear || id === onlyHear; });
+  }, [onlyHear]);
+  // Measure direct links every 2 s; publish only real changes (each one can nudge a listener's music into line).
+  useEffect(() => {
+    if (state !== 'on') return;
+    const iv = setInterval(async () => {
+      for (const [id, p] of [...peers.current]) if (linksRef.current[id] === 'direct') noteDelay(id, await directDelay(p));
+      setDelays((cur) => {
+        const next = {};
+        for (const [id, v] of Object.entries(delayRef.current)) if (peers.current.has(id)) next[id] = Math.round(v * 20) / 20;
+        const same = Object.keys(next).length === Object.keys(cur).length && Object.keys(next).every((k) => Math.abs(next[k] - (cur[k] ?? -1)) < 0.1);
+        return same ? cur : next;
+      });
+    }, 2000);
+    return () => clearInterval(iv);
+  }, [state, noteDelay]);
+
   useEffect(() => stop, [roomId, stop]);   // leaving the booth hangs up
   if (Platform.OS === 'web') { window.__voicePeers = peers.current; window.__voiceLinks = linksRef; }   // debug handles
 
-  return { state, muted, error, links, join, leave, toggleMute };
+  return { state, muted, error, links, delays, join, leave, toggleMute };
 }

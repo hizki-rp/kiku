@@ -83,7 +83,10 @@ export function SessionProvider({ children }) {
   const [notice, setNotice] = useState(null);             // { kind: 'closed'|'removed'|'declined'|'approved', roomId }
   const sockRef = useRef(null);
   const offsetRef = useRef(0);                            // serverNow - Date.now()
+  // The booth we're inside: its id and the session (one lighting of its lamp). Only this seat is ever reclaimed after a drop.
   const roomIdRef = useRef(null);
+  const sessionRef = useRef(null);
+  const knockingRef = useRef(null);                        // the door we're knocking on; only that door may let us in
 
   const signIn = useCallback(async ({ token, user }) => {
     currentToken = token;
@@ -183,24 +186,33 @@ export function SessionProvider({ children }) {
           if (now && t1 - t0 < best) { best = t1 - t0; offsetRef.current = now - (t0 + t1) / 2; }
         }
         s.emit('list_rooms', {}, setRooms);
-        if (roomIdRef.current) {  // back from a drop: reclaim our seat (the server holds it for 30 s)
-          s.emit('request_entry', { roomId: roomIdRef.current }, (r) => {
-            if (r?.status === 'inside') setRoom(r.room);
-            else if (r?.error) { setRoom(null); setNotice({ kind: 'closed', roomId: roomIdRef.current }); }
+        if (roomIdRef.current) {  // back from a drop: reclaim our own seat in the same session (held 30 s), never a fresh entry
+          const roomId = roomIdRef.current;
+          s.emit('rejoin_room', { roomId, session: sessionRef.current }, (r) => {
+            if (roomIdRef.current !== roomId) return;
+            if (r?.room) setRoom(r.room);
+            else { roomIdRef.current = null; sessionRef.current = null; setRoom(null); setNotice({ kind: 'closed', roomId }); }
           });
         }
       });
       s.on('disconnect', () => setStatus('offline'));
       s.on('connect_error', (e) => { setStatus('offline'); if (e.message === 'unauthorized') signOut(); });
       s.on('rooms_updated', setRooms);
-      s.on('room_state', (r) => { if (r.id === roomIdRef.current) setRoom(r); });
-      s.on('chat_message', (m) => setFeed((f) => [...f.slice(-30), m]));
-      s.on('reaction', (m) => setFeed((f) => [...f.slice(-30), { ...m, text: m.kind, reaction: true }]));
+      // Everything below is for the booth we're in (or knocking on); anything else is ignored.
+      const mine = (roomId) => roomId === roomIdRef.current;
+      s.on('room_state', (r) => { if (mine(r.id) && r.session === sessionRef.current) setRoom(r); });
+      s.on('chat_message', (m) => { if (mine(m.roomId)) setFeed((f) => [...f.slice(-30), m]); });
+      s.on('reaction', (m) => { if (mine(m.roomId)) setFeed((f) => [...f.slice(-30), { ...m, text: m.kind, reaction: true }]); });
       s.on('admission_requested', ({ knocks }) => setKnocks(knocks));
-      s.on('entry_approved', ({ room }) => { roomIdRef.current = room.id; setRoom(room); setFeed(room.chat); setNotice({ kind: 'approved', roomId: room.id }); });
+      s.on('entry_approved', ({ room }) => {
+        if (room.id !== knockingRef.current) return void s.emit('leave_room', { roomId: room.id }, () => {});   // a door we're not at
+        knockingRef.current = null;
+        roomIdRef.current = room.id; sessionRef.current = room.session;
+        setRoom(room); setFeed(room.chat); setKnocks([]); setNotice({ kind: 'approved', roomId: room.id });
+      });
       s.on('entry_declined', ({ roomId }) => setNotice({ kind: 'declined', roomId }));
       const gone = (kind) => ({ roomId }) => {
-        if (roomId === roomIdRef.current) { roomIdRef.current = null; setRoom(null); }
+        if (roomId === roomIdRef.current) { roomIdRef.current = null; sessionRef.current = null; setRoom(null); }
         setNotice({ kind, roomId });
       };
       s.on('room_closed', gone('closed'));
@@ -220,19 +232,31 @@ export function SessionProvider({ children }) {
     });
   }), []);
 
-  const enterRoom = useCallback((r) => { roomIdRef.current = r.id; setRoom(r); setFeed(r.chat || []); setKnocks([]); }, []);
+  const enterRoom = useCallback((r) => { roomIdRef.current = r.id; sessionRef.current = r.session; setRoom(r); setFeed(r.chat || []); setKnocks([]); }, []);
   const loadBooths = useCallback(() => api('/booths').then(setBooths).catch(() => {}), []);
   useEffect(() => { if (user) loadBooths(); else setBooths(null); }, [user, loadBooths]);
   // A saved booth: get a signed pass from the API, then light it, or walk in if it's already lit.
-  const lightBooth = useCallback(async (id, code) => {
-    const { ticket } = await api(`/booths/${id}/ticket`, { method: 'POST', body: { code } });
+  // Only ever called from a tap on a booth: entering one booth takes you out of any other (the server enforces it too).
+  const lightBooth = useCallback(async (id) => {
+    const { ticket } = await api(`/booths/${id}/ticket`, { method: 'POST', body: {} });
     const { room: r } = await emit('light_room', { ticket });
     enterRoom(r);
     return r;
   }, [emit, enterRoom]);
+  // Knock on a lit booth's door: an open booth lets you straight in, a private one waits for the host.
+  const knock = useCallback(async (id) => {
+    knockingRef.current = id;
+    const r = await emit('request_entry', { roomId: id }).catch((e) => { knockingRef.current = null; throw e; });
+    if (r.status === 'inside') { knockingRef.current = null; enterRoom(r.room); }
+    return r;
+  }, [emit, enterRoom]);
+  const stopKnocking = useCallback((id) => {
+    if (knockingRef.current === id) knockingRef.current = null;
+    emit('cancel_entry', { roomId: id }).catch(() => {});
+  }, [emit]);
   const leaveRoom = useCallback(() => {
     const id = roomIdRef.current;
-    roomIdRef.current = null; setRoom(null); setFeed([]); setKnocks([]);
+    roomIdRef.current = null; sessionRef.current = null; setRoom(null); setFeed([]); setKnocks([]);
     if (id) emit('leave_room', { roomId: id }).catch(() => {});
   }, [emit]);
   const subscribe = useCallback((event, fn) => {
@@ -246,7 +270,7 @@ export function SessionProvider({ children }) {
 
   const value = {
     ready, user, status, everConnected, songs, loadSongs, words, loadWords, saveWord, updateWord, reviewWord, dueCount, progress, progressReady, track, rooms, room, feed, knocks, notice, setNotice,
-    signIn, signOut, emit, subscribe, sendRaw, enterRoom, leaveRoom, serverNow, booths, loadBooths, lightBooth,
+    signIn, signOut, emit, subscribe, sendRaw, leaveRoom, serverNow, booths, loadBooths, lightBooth, knock, stopKnocking,
   };
   return createElement(Ctx.Provider, { value }, children);
 }

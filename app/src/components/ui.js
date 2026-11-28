@@ -4,10 +4,12 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Circle, Defs, LinearGradient, Path, Polygon, RadialGradient, Rect, Stop } from 'react-native-svg';
 import { router, usePathname } from 'expo-router';
 import { c, font, fontFor, hasKanji, pill, pillText } from '../lib/theme';
-import { options, shuffle } from '../lib/n5';
+import { options, romaji, shuffle } from '../lib/n5';
 import { LEAD_IN } from '../lib/lyrics';
+import { meetLabel } from '../lib/meets';
 import { say } from '../lib/speech';
 import { useSession } from '../lib/session';
+import { useBooth } from '../lib/booth';
 
 // ---- icons (stroke style matching the export) ----
 const ICONS = {
@@ -61,10 +63,10 @@ export const T = ({ children, size = 14, weight = 400, color = c.text, jp, style
   <Text {...p} style={[{ color, fontSize: size }, jp == null ? fontFor(String(children ?? ''), weight) : font(weight, jp), style]}>{children}</Text>
 );
 
-export function TopBar({ title, sub, onBack, right }) {
+export function TopBar({ title, sub, onBack, backLabel = 'Back', right }) {
   return (
     <View style={{ paddingTop: 16, paddingRight: 12, paddingBottom: 6, paddingLeft: 6, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-      <Pressable onPress={onBack || (() => (router.canGoBack() ? router.back() : router.replace('/')))} accessibilityLabel="Back"
+      <Pressable onPress={onBack || (() => (router.canGoBack() ? router.back() : router.replace('/')))} accessibilityLabel={backLabel}
         style={{ width: 44, height: 44, alignItems: 'center', justifyContent: 'center' }}>
         <Icon name="back" color={c.text} />
       </Pressable>
@@ -167,7 +169,8 @@ export function AvatarStack({ members, hostId }) {
 
 // ---- booths ----
 // A lit booth (room from the socket server) or a saved booth whose lamp is off (room.lit false: nobody inside right now).
-export function BoothCard({ room, onPress }) {
+// remind: { on, label, onPress } adds a bell for booths that meet weekly (a reminder on phones, a calendar file on the web).
+export function BoothCard({ room, onPress, remind }) {
   const off = room.lit === false;
   const status = off
     ? (room.mine ? 'Lamp off · tap to light it' : room.knock ? `Lamp off · only ${room.owner_name} can light it` : 'Lamp off · tap to light it')
@@ -182,6 +185,7 @@ export function BoothCard({ room, onPress }) {
       <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
         <T size={16} weight={700} numberOfLines={1}>{room.name}</T>
         <T size={13} color={c.muted} numberOfLines={1}>{status}</T>
+        {room.meets != null ? <T size={12} weight={700} color={c.accentSoft} numberOfLines={1}>{meetLabel(room.meets)}</T> : null}
         <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center', marginTop: 2 }}>
           <Tag>{room.level}</Tag>
           <T size={12} color={c.muted} numberOfLines={1}>
@@ -189,7 +193,12 @@ export function BoothCard({ room, onPress }) {
           </T>
         </View>
       </View>
-      {room.knock ? <Icon name="lock" size={18} color={c.muted} /> : null}
+      {remind ? (
+        <Pressable onPress={remind.onPress} accessibilityRole="button" accessibilityLabel={remind.label} accessibilityState={{ checked: remind.on }}
+          style={{ width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center', backgroundColor: remind.on ? c.accentTint : 'transparent' }}>
+          <Icon name="bell" size={20} color={remind.on ? c.accentSoft : c.muted} />
+        </Pressable>
+      ) : room.knock ? <Icon name="lock" size={18} color={c.muted} /> : null}
     </Pressable>
   );
 }
@@ -200,8 +209,11 @@ export const Tag = ({ children, color = c.text, bg = c.border }) => (
 );
 
 // ---- lyrics ----
-// One word with furigana above it. Same metrics as the export: 30/20 px, ruby 11/9 px, dotted underline, min 44 px tap target.
-export function WordChip({ word, current, color, selected, showRuby, onPress }) {
+// One word with furigana above it (and romaji below, for singing before you can read kana).
+// Same metrics as the export: 30/20 px, ruby 11/9 px, dotted underline, min 44 px tap target.
+export function WordChip({ word, current, color, selected, showRuby, showRomaji, onPress }) {
+  const ro = word.romaji || romaji(word.reading || word.t);   // imported lyrics may not have romaji yet
+  const showRo = showRomaji && /^[ -~]+$/.test(ro) && ro.toLowerCase() !== word.t.toLowerCase();   // English words need none
   return (
     <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={`${word.t}, ${word.romaji}, ${word.meaning}`}
       style={{ alignItems: 'center', justifyContent: 'flex-end', minHeight: 44, paddingVertical: 2, paddingHorizontal: 3,
@@ -211,18 +223,20 @@ export function WordChip({ word, current, color, selected, showRuby, onPress }) 
         {word.reading}
       </T>
       <T jp weight={current ? 700 : 500} size={current ? 30 : 20} color={color}>{word.t}</T>
+      {showRo ? <T size={current ? 13 : 10} weight={current ? 700 : 400} color={color} style={{ opacity: 0.85 }}>{ro}</T> : null}
     </Pressable>
   );
 }
 
 // state: 'past' | 'current' | 'next' | 'read' (a story sentence: small, full brightness)
-export function LyricLine({ line, state, sung = 0, showRuby, showTr, isSelected, onPick }) {
+export function LyricLine({ line, state, sung = 0, showRuby, showRomaji, showTr, isSelected, onPick }) {
   const current = state === 'current';
   return (
     <View style={{ opacity: current || state === 'read' ? 1 : 0.75 }}>
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', alignItems: 'flex-end', rowGap: 2, columnGap: 4 }}>
-        {line.words.map((w, wi) => (
-          <WordChip key={wi} word={w} current={current} showRuby={showRuby} selected={isSelected?.(wi)} onPress={() => onPick?.(wi)}
+        {line.words.map((w, wi) => (w.punct
+          ? <T key={wi} jp weight={current ? 700 : 500} size={current ? 30 : 20} style={{ paddingBottom: 4 }}>{w.t}</T>
+          : <WordChip key={wi} word={w} current={current} showRuby={showRuby} showRomaji={showRomaji} selected={isSelected?.(wi)} onPress={() => onPick?.(wi)}
             color={state === 'past' ? c.lyricPast : current && wi < sung ? c.accent : c.text} />
         ))}
       </View>
@@ -234,25 +248,26 @@ export function LyricLine({ line, state, sung = 0, showRuby, showTr, isSelected,
 // Lyric screen: toggles + previous / current / next line. Shared by booths and the Songbook player.
 // extra: more toggles shown before Furigana/English, e.g. [{ label: 'Vocals', on, onPress }].
 // During intros and instrumental breaks (cur -1) it shows ♪ and, LEAD_IN seconds ahead, the line that's coming.
-export function LyricPanel({ lines, cur, next = -1, t = 0, sung, showRuby, onRuby, showTr, onTr, selKey, onPick, emptyText, extra = [] }) {
+export function LyricPanel({ lines, cur, next = -1, t = 0, sung, showRuby, onRuby, showRomaji, onRomaji, showTr, onTr, selKey, onPick, emptyText, extra = [] }) {
   const shown = cur < 0 ? [] : [cur - 1, cur, cur + 1].filter((i) => i >= 0 && i < lines.length);
   const wait = next >= 0 ? lines[next].start - t : 0;
   return (
     <View style={{ marginTop: 14, marginHorizontal: 16, backgroundColor: c.lyricBg, borderWidth: 1, borderColor: c.border, borderRadius: 20,
       paddingTop: 14, paddingHorizontal: 14, paddingBottom: 16, gap: 12 }}>
-      <View style={{ flexDirection: 'row', gap: 8, justifyContent: 'flex-end' }}>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, justifyContent: 'flex-end' }}>
         {extra.map((x) => <Toggle key={x.label} label={x.label} on={x.on} onPress={x.onPress} />)}
         <Toggle label="Furigana" on={showRuby} onPress={onRuby} />
+        <Toggle label="Romaji" on={showRomaji} onPress={onRomaji} />
         <Toggle label="English" on={showTr} onPress={onTr} />
       </View>
       {shown.length ? shown.map((li) => (
         <LyricLine key={li} line={lines[li]} state={li < cur ? 'past' : li === cur ? 'current' : 'next'} sung={sung}
-          showRuby={showRuby} showTr={showTr} isSelected={(wi) => selKey === `${li}-${wi}`} onPick={(wi) => onPick(li, wi)} />
+          showRuby={showRuby} showRomaji={showRomaji} showTr={showTr} isSelected={(wi) => selKey === `${li}-${wi}`} onPick={(wi) => onPick(li, wi)} />
       )) : lines.length ? (
         <View style={{ alignItems: 'center', gap: 10, paddingVertical: 12 }} accessibilityLiveRegion="polite">
           <T size={26} color={c.muted} accessibilityLabel="Instrumental">♪</T>
           {next >= 0 && wait <= LEAD_IN
-            ? <LyricLine line={lines[next]} state="next" showRuby={showRuby} showTr={showTr} isSelected={(wi) => selKey === `${next}-${wi}`} onPick={(wi) => onPick(next, wi)} />
+            ? <LyricLine line={lines[next]} state="next" showRuby={showRuby} showRomaji={showRomaji} showTr={showTr} isSelected={(wi) => selKey === `${next}-${wi}`} onPick={(wi) => onPick(next, wi)} />
             : <T size={13} color={c.muted}>{next >= 0 ? `Singing starts in ${Math.ceil(wait)} s` : 'End of the song'}</T>}
         </View>
       ) : <T size={15} color={c.muted} style={{ textAlign: 'center', paddingVertical: 28 }}>{emptyText}</T>}
@@ -344,6 +359,35 @@ export function DiscoLights({ on }) {
 
 // ---- nav ----
 const TABS = [['/', 'Learn', 'learn'], ['/songbook', 'Songs', 'songbook'], ['/booths', 'Booths', 'booths'], ['/words', 'My words', 'words'], ['/me', 'Me', 'me']];
+// While you're in a booth but looking at another screen (minimized): a bar that shows what's on and takes you back.
+// Music and voice keep running meanwhile (lib/booth.js). Hidden on the booth's own screens.
+export function BoothBar() {
+  const { room, user } = useSession();
+  const booth = useBooth();
+  const path = usePathname();
+  if (!room || path.startsWith('/room') || path.startsWith('/host')) return null;
+  const now = room.now;
+  const micOpen = booth.voice.state === 'on' && !booth.voice.muted && !(booth.speaker && booth.speaker !== String(user.id));
+  return (
+    <View pointerEvents="box-none" style={{ position: 'absolute', left: 0, right: 0, bottom: 84, alignItems: 'center', paddingHorizontal: 12 }}>
+      <Pressable onPress={() => router.push(`/room/${room.id}`)} accessibilityRole="button"
+        accessibilityLabel={`Back to ${room.name}${now ? `, ${now.singerName} is singing` : ''}`}
+        style={({ pressed }) => ({ width: '100%', maxWidth: 480, minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 12,
+          borderRadius: 26, backgroundColor: c.surface2, borderWidth: 1, borderColor: room.color || c.accent, opacity: pressed ? 0.9 : 1,
+          shadowColor: '#000', shadowOpacity: 0.4, shadowRadius: 12, shadowOffset: { width: 0, height: 4 }, elevation: 6 })}>
+        <View style={{ width: 32, height: 32, borderRadius: 10, backgroundColor: room.color || c.accent, alignItems: 'center', justifyContent: 'center' }}>
+          <Icon name="lamp" size={18} color="#FFFFFF" />
+        </View>
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <T size={14} weight={800} numberOfLines={1}>{room.name}</T>
+          <T size={12} color={c.muted} numberOfLines={1}>{now ? `${now.singerName} · ${now.title}` : `${room.count} inside`}{now?.youtube ? ' · video paused while you’re away' : ''}{micOpen ? ' · your mic is on' : ''}</T>
+        </View>
+        <T size={13} weight={800} color={c.accentSoft}>Back</T>
+      </Pressable>
+    </View>
+  );
+}
+
 export function BottomNav() {
   const path = usePathname();
   const { dueCount } = useSession();
@@ -432,6 +476,26 @@ export function SpeakButton({ text, slow, size = 44, label = 'Listen' }) {
         alignItems: 'center', justifyContent: 'center', opacity: pressed ? 0.7 : 1 })}>
       <Icon name="speaker" size={Math.round(size * 0.45)} />
     </Pressable>
+  );
+}
+
+// One question's answers as buttons. After a pick, the right one turns white and a wrong pick red.
+export function Choices({ choices, right, picked, onPick, jp }) {
+  return (
+    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+      {choices.map((ch) => {
+        const state = picked == null ? null : ch === right ? 'right' : ch === picked ? 'wrong' : null;
+        return (
+          <Pressable key={ch} onPress={() => picked == null && onPick(ch)} accessibilityRole="button"
+            accessibilityLabel={state ? `${ch}, ${state === 'right' ? 'correct' : 'wrong'}` : ch}
+            style={{ minHeight: 44, paddingHorizontal: 14, paddingVertical: 6, borderRadius: 22, borderWidth: 1, justifyContent: 'center',
+              backgroundColor: state === 'right' ? c.text : state === 'wrong' ? c.accent : c.surface,
+              borderColor: state === 'right' ? c.text : state === 'wrong' ? c.accent : c.border }}>
+            <T jp={jp} size={jp ? 16 : 14} weight={state ? 700 : 400} color={state === 'right' ? '#000000' : c.text}>{ch}</T>
+          </Pressable>
+        );
+      })}
+    </View>
   );
 }
 

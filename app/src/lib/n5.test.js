@@ -1,6 +1,6 @@
 // Run: npm test   (plain node, no framework)
 import assert from 'node:assert';
-import { KANA_SETS, KANJI, VOCAB, PHRASES, STORIES, CONVERSATIONS, romaji, toKata, toHira, options } from './n5.js';
+import { KANA_SETS, KANJI, VOCAB, PHRASES, CONVERSATIONS, romaji, toKata, toHira, options, sentence } from './n5.js';
 
 // kana tables
 const cells = (set) => KANA_SETS[set].flat().filter(Boolean);
@@ -27,11 +27,10 @@ for (const k of KANJI) {
 assert.equal(new Set(KANJI.map((k) => k.k)).size, KANJI.length, 'no duplicate kanji');
 for (const v of VOCAB) assert.ok(v.meaning && !kanaLeft.test(v.romaji), `vocab ${v.t}: ${v.romaji}`);
 for (const p of PHRASES) assert.ok(p.jp && p.reading && p.en, `phrase ${p.jp}`);
-for (const s of STORIES) {
-  assert.ok(s.questions.every((q) => q.length === 4), `${s.id}: question + right + 2 wrong`);
-  for (const l of s.lines) for (const w of l.words) assert.ok(w.meaning && !kanaLeft.test(w.romaji), `${s.id}: ${w.t} → ${w.romaji}`);
-}
-assert.equal(STORIES[0].lines[0].words[1].romaji, 'wa');   // particle は reads "wa"
+const s1 = sentence('I am Mia.', ['私|わたし|I', 'は||topic', 'ミア||Mia', '、', 'です||is']);
+assert.equal(s1.words[1].romaji, 'wa');   // particle は reads "wa"
+assert.equal(s1.jp, '私はミア、です');
+assert.ok(s1.words[3].punct && !s1.words[3].meaning);   // punctuation shows as text, not a word to tap
 for (const cv of CONVERSATIONS) {   // every reply leads to a real step, every path ends, takeaways are complete
   const steps = Object.values(cv.steps);
   assert.ok(cv.steps[cv.start] && steps.filter((s) => !s.replies.length).length >= 1, cv.id);

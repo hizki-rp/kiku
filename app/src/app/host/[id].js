@@ -55,6 +55,8 @@ export default function Host() {
               <Button small kind="ghost" icon="skip" label="Skip" onPress={() => act('skip_song')} />
             </Row>
           ) : <T size={13} color={c.muted}>The mic is free.</T>}
+          <Switch label="Only the singer" sub={room.spotlight ? 'Everyone else is muted' : 'Mute everyone but the singer (with no song on, only you)'}
+            on={!!room.spotlight} onPress={() => act('set_spotlight', { on: !room.spotlight })} />
         </Section>
 
         <Section title={`Queue · ${room.queue.length}`}>

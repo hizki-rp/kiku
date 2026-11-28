@@ -18,7 +18,7 @@ export default function Journey() {
       <TopBar title="Your JLPT N5 journey" sub={next ? `Stage ${ms.indexOf(next) + 1} of ${ms.length}` : 'N5 complete'} />
       <Scroll>
         <View style={{ backgroundColor: c.lyricBg, borderWidth: 1, borderColor: c.border, borderRadius: 24, padding: 20, gap: 10 }}>
-          <T size={13} color={c.muted}>Complete JLPT N5</T>
+          <T size={13} color={c.muted}>Ready for the JLPT N5</T>
           <T size={44} weight={900}>{list.pct}%</T>
           <Bar ratio={list.pct / 100} />
           <T size={12} color={c.muted}>{list.items.filter((i) => i.done).length} of {list.items.length} parts done</T>

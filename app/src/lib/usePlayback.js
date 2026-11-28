@@ -10,13 +10,14 @@ export function loadLyrics(url) {
 // Drives local audio from the server's { startedAt | pausedAt } and returns the lyric clock.
 // The server never streams anything: every client downloads the audio + lyrics and seeks itself.
 // vocals: play the original (vocal_url) instead of the karaoke backing; falls back if the song has no vocal track.
-export function usePlayback(now, song, serverNow, vocals = false) {
+// delay: seconds to hold the music back, so a listener hears it in step with the singer's voice (which reaches them late).
+export function usePlayback(now, song, serverNow, vocals = false, delay = 0) {
   const player = useAudioPlayer(null, { updateInterval: 200 });
   const status = useAudioPlayerStatus(player);
   const [lyrics, setLyrics] = useState(null);
   const [, tick] = useState(0);
 
-  const expected = () => (!now ? 0 : now.pausedAt != null ? now.pausedAt : (serverNow() - now.startedAt) / 1000);
+  const expected = () => (!now ? 0 : now.pausedAt != null ? now.pausedAt : (serverNow() - now.startedAt) / 1000 - delay);
 
   const url = song ? (vocals && song.vocal_url) || song.audio_url : null;
   useEffect(() => {
@@ -35,7 +36,7 @@ export function usePlayback(now, song, serverNow, vocals = false) {
 
   useEffect(() => {
     if (!now || !song || !status.isLoaded) return;
-    const sync = () => {
+    const sync = (tight) => {
       const e = expected();
       const ended = status.duration > 0 && e >= status.duration;
       if (now.pausedAt != null || e < 0 || ended) {
@@ -43,13 +44,13 @@ export function usePlayback(now, song, serverNow, vocals = false) {
         if (Math.abs(player.currentTime - Math.max(0, Math.min(e, status.duration || e))) > 0.5) player.seekTo(Math.max(0, e));
         return;
       }
-      if (Math.abs(player.currentTime - e) > 0.5) player.seekTo(e);  // drift correction
+      if (Math.abs(player.currentTime - e) > (tight ? 0.12 : 0.5)) player.seekTo(e);  // drift correction (precise right after a change)
       if (!player.playing) player.play();
     };
-    sync();
-    const iv = setInterval(sync, 1000);
+    sync(true);
+    const iv = setInterval(() => sync(false), 1000);
     return () => clearInterval(iv);
-  }, [now?.startedAt, now?.pausedAt, url, status.isLoaded]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [now?.startedAt, now?.pausedAt, url, status.isLoaded, delay]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // When audio isn't running (still loading, or the browser blocked autoplay) keep lyrics moving on the shared clock.
   const audioDriving = status.playing;
@@ -62,6 +63,6 @@ export function usePlayback(now, song, serverNow, vocals = false) {
   const e = expected();
   const t = audioDriving ? status.currentTime : Math.max(0, e);
   const duration = status.duration || now?.durationS || song?.duration_s || 0;
-  const blocked = !!now && now.pausedAt == null && status.isLoaded && !status.playing && e > 1.5 && e < duration;
+  const blocked = !!url && !!now && now.pausedAt == null && status.isLoaded && !status.playing && e > 1.5 && e < duration;
   return { t, duration, lyrics, blocked, play: () => player.play() };
 }

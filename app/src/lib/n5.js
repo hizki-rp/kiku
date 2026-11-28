@@ -284,72 +284,18 @@ export const PHRASES = `
 
 // ---- reading ----
 // Sentences use the lyric line shape ({ jp, en, words }) so the lyric components render them with furigana.
-// Word tokens are "text|reading|meaning"; an empty reading means the text is already kana.
+// Word tokens are "text|reading|meaning"; an empty reading means the text is already kana. Punctuation tokens (、！？…) show as plain text.
 const PARTICLE = { は: ['wa', 'わ'], へ: ['e', 'え'], を: ['o', 'お'] };   // particles sound different from their letters
-const sentence = (en, tokens) => {
+const PUNCT = /^[、。！？…]+$/;
+export const sentence = (en, tokens) => {
   const words = tokens.map((tok) => {
+    if (PUNCT.test(tok)) return { t: tok, punct: true };
     const [t, r, meaning] = tok.split('|');
     const reading = r || t;
     return { t, reading, meaning, romaji: PARTICLE[t]?.[0] ?? romaji(reading), say: PARTICLE[t]?.[1] ?? reading };
   });
   return { jp: words.map((w) => w.t).join(''), en, words };
 };
-const TOPIC = 'は||topic marker: "as for…"', OBJ = 'を||object marker';
-export const STORIES = [
-  {
-    id: 'my-day', title: '私の一日', en: 'My day',
-    lines: [
-      sentence('I get up at seven every morning.', ['私|わたし|I', TOPIC, '毎朝|まいあさ|every morning', '七時|しちじ|seven o\'clock', 'に||at (a time)', '起きます|おきます|get up']),
-      sentence('I eat bread for breakfast.', ['朝ご飯|あさごはん|breakfast', 'に||for', 'パン||bread', OBJ, '食べます|たべます|eat']),
-      sentence('At eight I go to school by train.', ['八時|はちじ|eight o\'clock', 'に||at (a time)', '電車|でんしゃ|train', 'で||by (means)', '学校|がっこう|school', 'へ||to (direction)', '行きます|いきます|go']),
-      sentence('I study Japanese at school.', ['学校|がっこう|school', 'で||at (a place)', '日本語|にほんご|Japanese (language)', OBJ, '勉強します|べんきょうします|study']),
-      sentence('At night I sing songs with friends.', ['夜|よる|night', TOPIC, '友だち|ともだち|friend', 'と||with', '歌|うた|song', OBJ, '歌います|うたいます|sing']),
-    ],
-    questions: [
-      ['What time does the writer get up?', 'Seven o\'clock', 'Eight o\'clock', 'Six o\'clock'],
-      ['How does the writer get to school?', 'By train', 'By bus', 'On foot'],
-    ],
-  },
-  {
-    id: 'station-shop', title: '駅の店', en: 'The shop at the station',
-    lines: [
-      sentence('There is a small shop in front of the station.', ['駅|えき|station', 'の||\'s, of', '前|まえ|front', 'に||at, in', '小さい|ちいさい|small', '店|みせ|shop', 'が||subject marker', 'あります||there is (things)']),
-      sentence('That shop\'s coffee is cheap and tasty.', ['その||that', '店|みせ|shop', 'の||\'s, of', 'コーヒー||coffee', TOPIC, '安くて|やすくて|cheap and…', 'おいしいです||is tasty']),
-      sentence('I buy coffee there every day.', ['私|わたし|I', TOPIC, '毎日|まいにち|every day', 'そこ||there', 'で||at (a place)', 'コーヒー||coffee', OBJ, '買います|かいます|buy']),
-      sentence('The people at the shop are very kind.', ['店|みせ|shop', 'の||\'s, of', '人|ひと|person', TOPIC, 'とても||very', 'やさしいです||are kind']),
-    ],
-    questions: [
-      ['Where is the shop?', 'In front of the station', 'Behind the school', 'Next to the river'],
-      ['What is the coffee like?', 'Cheap and tasty', 'Expensive', 'Cold'],
-    ],
-  },
-  {
-    id: 'weekend', title: '週末', en: 'The weekend',
-    lines: [
-      sentence('On Saturday I went to the mountains with a friend.', ['土曜日|どようび|Saturday', 'に||on (a day)', '友だち|ともだち|friend', 'と||with', '山|やま|mountain', 'へ||to (direction)', '行きました|いきました|went']),
-      sentence('The weather was good and the sky was beautiful.', ['天気|てんき|weather', 'が||subject marker', 'よくて||good and…', '空|そら|sky', 'が||subject marker', 'きれいでした||was beautiful']),
-      sentence('We ate packed lunches at the top of the mountain.', ['山|やま|mountain', 'の||\'s, of', '上|うえ|top, above', 'で||at (a place)', 'お弁当|おべんとう|packed lunch', OBJ, '食べました|たべました|ate']),
-      sentence('On Sunday I read a book at home.', ['日曜日|にちようび|Sunday', TOPIC, '家|いえ|home', 'で||at (a place)', '本|ほん|book', OBJ, '読みました|よみました|read (past)']),
-    ],
-    questions: [
-      ['When did the writer go to the mountains?', 'Saturday', 'Sunday', 'Friday'],
-      ['What did the writer do on Sunday?', 'Read a book at home', 'Went shopping', 'Sang karaoke'],
-    ],
-  },
-  {
-    id: 'karaoke', title: 'カラオケ', en: 'Karaoke',
-    lines: [
-      sentence('On Friday night I go to karaoke.', ['金曜日|きんようび|Friday', 'の||\'s, of', '夜|よる|night', 'カラオケ||karaoke', 'に||to', '行きます|いきます|go']),
-      sentence('I sing a lot of Japanese songs.', ['日本|にほん|Japan', 'の||\'s, of', '歌|うた|song', OBJ, 'たくさん||a lot', '歌います|うたいます|sing']),
-      sentence('I learn new words through songs.', ['歌|うた|song', 'で||through, by', '新しい|あたらしい|new', '言葉|ことば|word', OBJ, '覚えます|おぼえます|memorize']),
-      sentence('Singing with friends is a lot of fun.', ['友だち|ともだち|friend', 'と||with', '歌う|うたう|sing', 'の||turns the verb into "singing"', TOPIC, 'とても||very', '楽しいです|たのしいです|is fun']),
-    ],
-    questions: [
-      ['When does the writer go to karaoke?', 'Friday night', 'Monday morning', 'Sunday afternoon'],
-      ['What does the writer learn from songs?', 'New words', 'How to cook', 'How to drive'],
-    ],
-  },
-];
 
 // ---- drills ----
 export function shuffle(a) {
@@ -368,7 +314,7 @@ export function options(pool, item, answer, n = 4) {
 // The learner reads the partner's line, says one of the replies out loud, then taps it to hear the model.
 // step: [partner jp, its reading, its English, coaching tip, replies: [jp, reading, en, next step id]]; a step without replies ends it.
 // takeaways: [word, reading, meaning, example jp, example en]
-const convo = (id, title, en, partner, steps, takeaways) => ({
+export const convo = (id, title, en, partner, steps, takeaways = []) => ({
   id, title, en, partner, start: Object.keys(steps)[0],
   steps: Object.fromEntries(Object.entries(steps).map(([k, [jp, reading, en, tip, replies = []]]) =>
     [k, { jp, reading, en, tip, replies: replies.map(([jp, reading, en, next]) => ({ jp, reading, en, next })) }])),

@@ -4,6 +4,8 @@ How: Whisper transcribes the vocal track with word timestamps, both the transcri
 hiragana, and the two are matched in order character by character (so a misheard word or a different kanji doesn't
 break it). Each lyric word takes the time of its matched characters; words between matches are spread by length.
 Lines that never appear in the recording (e.g. lyrics of the full song on a short cut) are dropped and listed.
+English lines can't be matched against a Japanese transcript, so one sitting between two sung lines is placed in the gap
+between them (its words spread by length) instead of being dropped.
 
 Setup (once):  python -m venv venv && venv/Scripts/pip install torch --index-url https://download.pytorch.org/whl/cpu
                venv/Scripts/pip install stable-ts av pykakasi
@@ -15,6 +17,7 @@ Or add --upload with TOMOSHIBI_USER / TOMOSHIBI_PASSWORD (an admin) set, to publ
 import argparse, json, os, re, sys, tempfile, urllib.parse, urllib.request
 
 KEEP = re.compile(r'[ぁ-ゖa-z0-9]')
+JAPANESE = re.compile(r'[ぁ-ゖァ-ヶ一-龯々]')
 
 
 def hira(s):
@@ -92,12 +95,15 @@ def sync(doc, chars, min_match=0.4):
         lo, hi = times.get(key, (s, e))
         times[key] = (min(lo, s), max(hi, e))
 
-    lines, dropped = [], []
+    lines, dropped, english = [], [], []
     for li, line in enumerate(doc['lines']):
         n_chars = sum(1 for o in owner if o[0] == li)
         n_hit = sum(1 for i in pairs if owner[i][0] == li)
         if not n_chars or n_hit / n_chars < min_match:
-            dropped.append(line.get('line', li + 1))
+            if not JAPANESE.search(line.get('jp', '')) and re.search(r'[A-Za-z]', line.get('jp', '')):
+                english.append(li)   # placed below, once its neighbours have times
+            else:
+                dropped.append(line.get('line', li + 1))
             continue
         words = [dict(w) for w in line['words']]
         known = [times.get((li, wi)) for wi in range(len(words))]
@@ -119,7 +125,38 @@ def sync(doc, chars, min_match=0.4):
         start, end = known[0][0], known[-1][1] + 0.3   # hold the line briefly after its last word
         for w, (s, _) in zip(words, known):
             w['start'] = round(max(start, s), 2)
-        lines.append({**line, 'start': round(start, 2), 'end': round(end, 2), 'words': words})
+        lines.append({**line, 'start': round(start, 2), 'end': round(end, 2), 'words': words, '_li': li})
+
+    # English lines: share the gap between the sung lines around them, by length. No gap (or no sung line on one
+    # side) means they aren't in this recording, so they're dropped like any other unsung line.
+    run = []
+    for li in english + [None]:
+        if run and (li is None or li != run[-1] + 1):
+            before = max((l for l in lines if l['_li'] < run[0]), key=lambda l: l['_li'], default=None)
+            after = min((l for l in lines if l['_li'] > run[-1]), key=lambda l: l['_li'], default=None)
+            t0, t1 = (before['end'], after['start']) if before and after else (0, 0)
+            if t1 - t0 < 1.0 * len(run):
+                dropped += [doc['lines'][k].get('line', k + 1) for k in run]
+            else:
+                sizes = [sum(max(1, len(w['t'])) for w in doc['lines'][k]['words']) for k in run]
+                acc, total = 0, sum(sizes)
+                for k, size in zip(run, sizes):
+                    a, b = t0 + (t1 - t0) * acc / total, t0 + (t1 - t0) * (acc + size) / total
+                    acc += size
+                    words = [dict(w) for w in doc['lines'][k]['words']]
+                    lens = [max(1, len(w['t'])) for w in words]
+                    pos = 0
+                    for w, n in zip(words, lens):
+                        w['start'] = round(a + (b - a - 0.3) * pos / sum(lens), 2)
+                        pos += n
+                    lines.append({**doc['lines'][k], 'start': round(a, 2), 'end': round(b, 2), 'words': words, '_li': k})
+            run = []
+        if li is not None:
+            run.append(li)
+    lines.sort(key=lambda l: l['_li'])
+    for l in lines:
+        del l['_li']
+    dropped.sort()
 
     # keep lines in order and non-overlapping; word starts inside their line
     for k, line in enumerate(lines):

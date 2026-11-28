@@ -43,8 +43,10 @@ const summary = (r) => ({
   count: r.members.size, hostName: r.members.get(r.hostId)?.name || '',
   nowTitle: r.now?.title || null, nowSinger: r.now?.singerName || null,
 });
+// session: a fresh id each time the lamp is lit, so a seat from an earlier session can never be reclaimed in a later one.
+// spotlight: the host's "only the singer" switch (everyone else is muted; with no song on, only the host).
 const roomState = (r) => ({
-  ...summary(r), hostId: r.hostId, invite: r.invite,   // members only: lets them share a skip-the-knock link
+  ...summary(r), hostId: r.hostId, session: r.session, spotlight: !!r.spotlight,
   members: [...r.members.values()].map((m) => ({ id: m.id, name: m.name, online: !!m.socketId, voice: !!m.voice, muted: !!m.muted })),
   queue: r.queue, now: r.now, chat: r.chat,
 });
@@ -60,9 +62,28 @@ const notifyHost = (r, extra) => {
   if (host?.socketId) io.to(host.socketId).emit('admission_requested', { ...extra, knocks: knockList(r) });
 };
 
+const speaker = (r) => r.now?.singerId || r.hostId;   // who may be heard while the spotlight is on
+const newRoom = (fields) => ({ ...fields, session: crypto.randomBytes(6).toString('hex'), spotlight: false,
+  members: new Map(), knocks: new Map(), queue: [], now: null, chat: [], endTimer: null });
+// A line in the booth's chat from the booth itself ("Mia came in"), so everyone sees who comes and goes.
+function say(r, text) {
+  const msg = { id: crypto.randomBytes(4).toString('hex'), roomId: r.id, system: true, text, at: Date.now() };
+  r.chat.push(msg);
+  if (r.chat.length > CHAT_KEEP) r.chat.shift();
+  io.to(r.id).emit('chat_message', msg);
+}
+
+// One booth at a time: entering a booth takes you out of any other booth (and off any other door you knocked on),
+// so nobody is ever carried from one booth into another.
 function addMember(r, user, socketId) {
+  for (const o of rooms.values()) {
+    if (o === r) continue;
+    if (o.knocks.delete(user.id)) notifyHost(o, {});
+    if (o.members.has(user.id)) removeMember(o, user.id);
+  }
   const old = r.members.get(user.id);
   if (old) clearTimeout(old.leaveTimer);
+  else say(r, `${user.name} came in`);
   r.members.set(user.id, { id: user.id, name: user.name, socketId, joinedAt: old?.joinedAt || Date.now(), voice: false, muted: false });
   if (old?.voice) io.to(r.id).emit('voice_left', { userId: user.id });   // a rejoin starts voice fresh
   io.sockets.sockets.get(socketId)?.join(r.id);
@@ -76,6 +97,7 @@ function removeMember(r, userId) {
   if (m.socketId) io.sockets.sockets.get(m.socketId)?.leave(r.id);
   r.queue = r.queue.filter((q) => q.userId !== userId);
   if (!r.members.size) return closeRoom(r, false);
+  say(r, `${m.name} left`);
   if (r.hostId === userId) {
     r.hostId = [...r.members.values()].sort((a, b) => a.joinedAt - b.joinedAt)[0].id;
     notifyHost(r, {});
@@ -104,12 +126,22 @@ function advance(r, reason) {
   clearTimeout(r.endTimer);
   if (r.now) io.to(r.id).emit('song_skipped', { songId: r.now.songId, reason });
   const next = r.queue.shift();
-  r.now = next ? { songId: next.songId, title: next.title, singerId: next.userId, singerName: next.name,
+  r.now = next ? { songId: next.songId, youtube: next.youtube || null, title: next.title, singerId: next.userId, singerName: next.name,
                    durationS: next.durationS, vocals: next.vocals, startedAt: Date.now() + 1500, pausedAt: null } : null;
   // startedAt is 1.5 s in the future so every client has time to load before the first note.
   if (r.now) io.to(r.id).emit('song_started', { songId: r.now.songId, startedAt: r.now.startedAt });
   scheduleEnd(r);
   broadcast(r, false);
+}
+
+// A pasted YouTube karaoke video: ask YouTube whether it exists and may be played in other sites, and take its title.
+async function youtubeTitle(id) {
+  const url = `https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(`https://www.youtube.com/watch?v=${id}`)}`;
+  const res = await fetch(url, { signal: AbortSignal.timeout(6000) }).catch(() => null);
+  if (!res) throw new Error("Couldn't reach YouTube. Try again");
+  if (!res.ok) throw new Error(res.status === 401 || res.status === 403 ? "That video can't be played outside YouTube. Try another karaoke version" : "That video wasn't found, or it's private");
+  const j = await res.json().catch(() => ({}));
+  return String(j.title || 'YouTube song').slice(0, 120);
 }
 
 io.use((socket, next) => {
@@ -146,13 +178,12 @@ io.on('connection', (socket) => {
     const name = String(d.name || '').trim().slice(0, 40);
     if (!name) return reply({ error: 'Give your booth a name' });
     if (rooms.size >= MAX_ROOMS) return reply({ error: 'Too many booths open right now' });
-    const r = {
+    const r = newRoom({
       id: crypto.randomBytes(4).toString('hex'), name,
       color: /^#[0-9a-fA-F]{6}$/.test(d.color) ? d.color : '#E11D2B',
       level: LEVELS.includes(d.level) ? d.level : 'Any',
-      knock: d.knock !== false, hostId: me.id, invite: crypto.randomBytes(4).toString('hex').slice(0, 6),
-      members: new Map(), knocks: new Map(), queue: [], now: null, chat: [], endTimer: null,
-    };
+      knock: d.knock !== false, hostId: me.id,
+    });
     rooms.set(r.id, r);
     addMember(r, me, socket.id);
     broadcast(r, true);
@@ -160,7 +191,7 @@ io.on('connection', (socket) => {
   });
 
   // Saved booths live in MySQL (PHP API). The API hands out a short signed ticket to whoever may light or walk into one
-  // (its owner, anyone for an open booth, or someone with the invite code), so nobody can relight a booth with other settings.
+  // (its owner, or anyone for an open booth), so nobody can relight a booth with other settings or walk past a private door.
   // The live room uses the booth's id; when the last person leaves the lamp goes out, but the booth stays saved.
   on('light_room', (d, reply) => {
     const t = verifyJwt(d.ticket);
@@ -168,24 +199,28 @@ io.on('connection', (socket) => {
     let r = rooms.get(t.booth);
     if (!r) {
       if (rooms.size >= MAX_ROOMS) return reply({ error: 'Too many booths open right now' });
-      r = {
+      if (t.private && String(t.owner) !== me.id) return reply({ error: 'Private booth: only its owner can light it' });
+      r = newRoom({
         id: t.booth, name: String(t.name || 'Booth').slice(0, 40), color: /^#[0-9a-fA-F]{6}$/.test(t.color) ? t.color : '#E11D2B',
-        level: LEVELS.includes(t.level) ? t.level : 'Any', knock: !!t.private, hostId: me.id, ownerId: String(t.owner), invite: String(t.invite || ''),
-        members: new Map(), knocks: new Map(), queue: [], now: null, chat: [], endTimer: null,
-      };
+        level: LEVELS.includes(t.level) ? t.level : 'Any', knock: !!t.private, hostId: me.id, ownerId: String(t.owner),
+      });
       rooms.set(r.id, r);
-    } else if (!r.members.has(me.id) && r.members.size >= MAX_MEMBERS) return reply({ error: 'This booth is full' });
+    } else if (!r.members.has(me.id)) {
+      // a lit booth whose door is shut (private, or the host turned on knocking): only its owner walks in
+      if (r.knock && String(t.owner) !== me.id) return reply({ error: 'Private booth: knock and the host will let you in' });
+      if (r.members.size >= MAX_MEMBERS) return reply({ error: 'This booth is full' });
+    }
     addMember(r, me, socket.id);
     if (me.id === r.ownerId && r.hostId !== me.id) { r.hostId = me.id; notifyHost(r, {}); }   // the owner always hosts their own booth
     broadcast(r, true);
     reply({ room: roomState(r) });
   });
 
+  // The only ways in: you tapped an open booth, or you knocked on a private one and the host let you in.
   on('request_entry', (d, reply) => {
     const r = roomFor(d, reply, { member: false });
     if (!r) return;
-    const invited = typeof d.invite === 'string' && d.invite === r.invite;
-    if (r.members.has(me.id) || !r.knock || invited) {   // rejoin after a drop, open-door booth, or a shared invite link
+    if (r.members.has(me.id) || !r.knock) {   // already inside (e.g. after reloading the page), or an open-door booth
       if (!r.members.has(me.id) && r.members.size >= MAX_MEMBERS) return reply({ error: 'This booth is full' });
       addMember(r, me, socket.id);
       broadcast(r, true);
@@ -195,6 +230,16 @@ io.on('connection', (socket) => {
     r.knocks.set(me.id, { ...me, socketId: socket.id });
     notifyHost(r, { userId: me.id, name: me.name });
     reply({ status: 'waiting', room: summary(r) });
+  });
+
+  // Back from a dropped connection: reclaim your own seat, held for 30 s, in the same session of the same booth.
+  // Never a way into a booth you weren't in: a closed-and-relit booth has a new session, and a stale seat is gone.
+  on('rejoin_room', (d, reply) => {
+    const r = rooms.get(String(d.roomId));
+    if (!r || r.session !== d.session || !r.members.has(me.id)) return reply({ error: 'gone' });
+    addMember(r, me, socket.id);
+    broadcast(r, true);
+    reply({ room: roomState(r) });
   });
 
   on('cancel_entry', (d, reply) => {
@@ -248,7 +293,7 @@ io.on('connection', (socket) => {
     if (!text) return reply({ error: 'Empty message' });
     if (Date.now() - lastChat < 700) return reply({ error: 'Slow down a little' });
     lastChat = Date.now();
-    const msg = { id: crypto.randomBytes(4).toString('hex'), userId: me.id, name: me.name, text, at: Date.now() };
+    const msg = { id: crypto.randomBytes(4).toString('hex'), roomId: r.id, userId: me.id, name: me.name, text, at: Date.now() };
     r.chat.push(msg);
     if (r.chat.length > CHAT_KEEP) r.chat.shift();
     io.to(r.id).emit('chat_message', msg);
@@ -260,7 +305,7 @@ io.on('connection', (socket) => {
     if (!r || !REACTIONS.includes(d.kind)) return;
     if (Date.now() - lastChat < 700) return reply({ error: 'Slow down a little' });
     lastChat = Date.now();
-    io.to(r.id).emit('reaction', { id: crypto.randomBytes(4).toString('hex'), userId: me.id, name: me.name, kind: d.kind, at: Date.now() });
+    io.to(r.id).emit('reaction', { id: crypto.randomBytes(4).toString('hex'), roomId: r.id, userId: me.id, name: me.name, kind: d.kind, at: Date.now() });
     reply({ ok: true });
   });
 
@@ -268,6 +313,20 @@ io.on('connection', (socket) => {
     const r = roomFor(d, reply);
     if (!r) return;
     const s = d.song || {};
+    // A YouTube karaoke video (the lyrics are in the video). Its length arrives once a player loads it (set_duration).
+    if (s.youtube != null) {
+      const yt = String(s.youtube);
+      if (!/^[\w-]{11}$/.test(yt)) return reply({ error: 'That is not a YouTube video link' });
+      if (r.queue.some((q) => q.userId === me.id)) return reply({ error: 'You are already in line' });
+      youtubeTitle(yt).then((title) => {
+        if (rooms.get(r.id) !== r || r.members.get(me.id)?.socketId !== socket.id) return reply({ error: 'You are not inside this booth' });
+        if (r.queue.some((q) => q.userId === me.id)) return reply({ error: 'You are already in line' });
+        r.queue.push({ userId: me.id, name: me.name, songId: 0, youtube: yt, title, durationS: 0, vocals: true });
+        if (!r.now) advance(r, 'queued'); else broadcast(r, false);
+        reply({ ok: true });
+      }, (e) => reply({ error: e.message })).catch((e) => { console.error('join_queue youtube', e); reply({ error: 'Server error' }); });
+      return;
+    }
     const songId = Number(s.id);
     if (!Number.isInteger(songId) || songId <= 0) return reply({ error: 'Pick a song' });
     if (r.queue.some((q) => q.userId === me.id)) return reply({ error: 'You are already in line' });
@@ -275,6 +334,20 @@ io.on('connection', (socket) => {
                    durationS: Math.min(1800, Math.max(0, Number(s.duration_s) || 0)),
                    vocals: !!s.vocals });   // singer's choice: original with vocals, or karaoke backing only
     if (!r.now) advance(r, 'queued'); else broadcast(r, false);
+    reply({ ok: true });
+  });
+
+  // A YouTube song's length isn't known until a player loads it: the singer's (or the host's) player reports it once.
+  on('set_duration', (d, reply) => {
+    const r = roomFor(d, reply);
+    if (!r) return;
+    if (!r.now?.youtube || r.now.durationS || r.now.startedAt !== d.startedAt) return reply({ ok: true });
+    if (me.id !== r.now.singerId && me.id !== r.hostId) return reply({ error: 'Only the singer or the host can do that' });
+    const sec = Number(d.durationS);
+    if (!(sec > 0)) return reply({ error: 'Bad duration' });
+    r.now.durationS = Math.min(1800, sec);
+    scheduleEnd(r);
+    broadcast(r, false);
     reply({ ok: true });
   });
 
@@ -328,6 +401,15 @@ io.on('connection', (socket) => {
     reply({ ok: true });
   });
 
+  on('set_spotlight', (d, reply) => {
+    const r = roomFor(d, reply, { host: true });
+    if (!r) return;
+    r.spotlight = !!d.on;
+    say(r, r.spotlight ? 'The host turned on "only the singer": everyone else is muted' : 'Everyone can talk again');
+    broadcast(r, true);
+    reply({ ok: true });
+  });
+
   // ---- voice chat: WebRTC mesh, the server only relays offers/answers/ICE between members ----
   on('voice_join', (d, reply) => {
     const r = roomFor(d, reply);
@@ -371,11 +453,12 @@ io.on('connection', (socket) => {
     const r = rooms.get(String(d?.roomId));
     const m = r?.members.get(me.id);
     if (!m?.voice || m.muted || m.socketId !== socket.id) return;
-    const pcm = d.pcm;
+    if (r.spotlight && speaker(r) !== me.id) return;   // only the singer is heard
+    const pcm = d.pcm, at = Number(d.at) || 0;           // at: when it was sent (server clock), so listeners can measure the delay
     if (!pcm || pcm.byteLength > 16000 || !Array.isArray(d.to)) return;
     for (const id of d.to.slice(0, MAX_VOICE)) {
       const to = r.members.get(String(id));
-      if (to?.voice && to.socketId && to.id !== me.id) io.to(to.socketId).volatile.emit('voice_pcm', { from: me.id, pcm });
+      if (to?.voice && to.socketId && to.id !== me.id) io.to(to.socketId).volatile.emit('voice_pcm', { from: me.id, pcm, at });
     }
   });
 

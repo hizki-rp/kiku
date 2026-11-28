@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react';
 import { View } from 'react-native';
 import { Chip, MeaningCard, Quiz, Scroll, Screen, SpeakButton, T, TopBar } from '../components/ui';
-import { PHRASES, STORIES, VOCAB } from '../lib/n5';
+import { PHRASES, VOCAB } from '../lib/n5';
+import { CHAPTERS } from '../lib/story';
 import { say, useSavedWords } from '../lib/speech';
 import { useSession } from '../lib/session';
 import { bump, dayKey } from '../lib/journey';
@@ -21,7 +22,7 @@ export default function Listening() {
     const byWord = new Map([...VOCAB, ...mine].map((w) => [w.t, w]));
     return [...byWord.values()];
   }, [list.length > 0]); // eslint-disable-line react-hooks/exhaustive-deps -- built once My words arrive; saving a missed word must not restart the drill
-  const sentences = useMemo(() => [...PHRASES, ...STORIES.flatMap((s) => s.lines)], []);
+  const sentences = useMemo(() => [...PHRASES, ...CHAPTERS.flatMap((s) => s.lines)], []);
 
   return (
     <Screen>

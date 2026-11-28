@@ -1,11 +1,13 @@
 // The JLPT N5 journey: what "done" means, the 7 milestones, today's mission, pace and gentle streaks.
 // Pure functions over My words (server SRS) and the progress record. Every rule lives here and only here.
-import { CONVERSATIONS, KANA_SETS, KANJI, PHRASES, STORIES, toKata } from './n5.js';
+import { CONVERSATIONS, KANA_SETS, KANJI, PHRASES, toKata } from './n5.js';
+import { CHAPTERS } from './story.js';
 
 export const RULES = {
   learnedAfter: 2,    // a kana or kanji is learned once answered right this many times in a row (it stays learned)
   masteredDays: 7,    // a saved word is mastered when its next review is a week or more away (or it's marked learned)
   wordTarget: 100,    // core words to master on the way to N5
+  testTarget: 120,    // best practice-test score out of 180: the real pass mark is 80, so 120 leaves a safe margin
 };
 const HIRA = Object.values(KANA_SETS).flat(2).filter(Boolean).map((k) => k.h);
 const KATA = HIRA.map(toKata);
@@ -18,7 +20,7 @@ const weekOf = (key) => addDays(key, -((new Date(`${key}T00:00:00Z`).getUTCDay()
 const daysBetween = (a, b) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86400000);
 
 // ---- the progress record (synced to the server per account) ----
-export const emptyProgress = () => ({ v: 1, learned: {}, stories: [], convos: [], phrases: [], songs: [], days: {}, plan: null, celebrated: [] });
+export const emptyProgress = () => ({ v: 1, learned: {}, stories: [], convos: [], phrases: [], songs: [], days: {}, plan: null, celebrated: [], test: 0 });
 const union = (a = [], b = []) => [...new Set([...a, ...b])];
 // Two devices can both have made progress. Progress only grows, so keep the most of everything.
 export function mergeProgress(a, b) {
@@ -31,7 +33,7 @@ export function mergeProgress(a, b) {
   }
   const plan = [a.plan, b.plan].filter(Boolean).sort((x, y) => (y.updated || 0) - (x.updated || 0))[0] || null;
   return { v: 1, learned, days, plan, stories: union(a.stories, b.stories), convos: union(a.convos, b.convos),
-    phrases: union(a.phrases, b.phrases), songs: union(a.songs, b.songs), celebrated: union(a.celebrated, b.celebrated) };
+    phrases: union(a.phrases, b.phrases), songs: union(a.songs, b.songs), celebrated: union(a.celebrated, b.celebrated), test: Math.max(a.test || 0, b.test || 0) };
 }
 // A quiz answer: count right answers in a row; once learned it stays learned (a slip never takes progress away).
 export function answered(p, key, right) {
@@ -53,10 +55,11 @@ export function checklist(p, words = [], songIds = []) {
     ['katakana', 'Katakana', KATA.filter(learned).length, KATA.length, 'Each letter right twice in a row in a quiz'],
     ['kanji', 'N5 kanji', KANJI.filter((k) => learned(k.k) || masteredWords.has(k.ex.t)).length, KANJI.length, 'Right twice in a row in a quiz, or its example word mastered'],
     ['words', 'Core words', Math.min(RULES.wordTarget, masteredWords.size), RULES.wordTarget, 'Saved words reviewed until the next review is a week away'],
-    ['stories', 'Stories', STORIES.filter((s) => p.stories.includes(s.id)).length, STORIES.length, 'Every question answered right'],
+    ['stories', 'Story chapters', CHAPTERS.filter((s) => p.stories.includes(s.id)).length, CHAPTERS.length, 'Every question in the chapter answered right'],
     ['convos', 'Conversations', CONVERSATIONS.filter((c) => p.convos.includes(c.id)).length, CONVERSATIONS.length, 'Played through to the end'],
     ['phrases', 'Speaking phrases', PHRASES.filter((_, i) => p.phrases.includes(i)).length, PHRASES.length, 'Recorded yourself saying it'],
     ['songs', 'Songs', songIds.filter((id) => p.songs.includes(id)).length, Math.max(1, songIds.length), 'Listened to the end, or sung in a booth'],
+    ['test', 'Practice test', Math.min(RULES.testTarget, p.test || 0), RULES.testTarget, 'Best practice-test score (out of 180; the real N5 pass mark is 80)'],
   ].map(([id, label, current, target, rule]) => ({ id, label, current, target, rule, done: current >= target }));
   const pct = Math.floor((items.reduce((s, i) => s + Math.min(1, i.current / i.target), 0) / items.length) * 100);
   return { items, pct, by: Object.fromEntries(items.map((i) => [i.id, i])) };
@@ -74,7 +77,7 @@ export function milestones(c, savedCount) {
     { id: 'kanji20', title: 'Kanji Foundations', badge: '日', can: 'Spot days of the week, prices, exits and shop signs.',
       parts: [part('kanji learned', by.kanji.current, 20)] },
     { id: 'explorer', title: 'Story & Song Explorer', badge: '歌', can: 'Follow short N5 stories and sing along to a song.',
-      parts: [part('stories', by.stories.current, 2), part('song', by.songs.current, 1)] },
+      parts: [part('story chapters', by.stories.current, 2), part('song', by.songs.current, 1)] },
     { id: 'talk', title: 'Conversation Ready', badge: '話', can: 'Order ramen, pay at a konbini and ask the way.',
       parts: [part('conversations', by.convos.current, by.convos.target), part('phrases', by.phrases.current, 10)] },
     { id: 'words100', title: '100-Word Core', badge: '百', can: 'Understand everyday N5 listening and reading.',
@@ -108,7 +111,7 @@ export function mission(p, plan, dueCount, today) {
   return [
     { id: 'review', title: reviewGoal ? `Review ${reviewGoal} word${reviewGoal === 1 ? '' : 's'}` : 'No reviews due today', href: '/words', done: (d.reviews || 0) >= reviewGoal },
     { id: 'new', title: `Save ${m.newWords} new words from a song or story`, href: '/songbook', done: (d.newWords || 0) >= m.newWords },
-    { id: 'immersion', title: 'One story, song or conversation', href: '/reading', done: (d.immersion || 0) >= 1 },
+    { id: 'immersion', title: 'One story chapter, song or conversation', href: '/reading', done: (d.immersion || 0) >= 1 },
     { id: 'speaking', title: 'Say one phrase out loud', href: '/speaking', done: (d.speaking || 0) >= 1 },
   ];
 }

@@ -3,15 +3,18 @@ import { Pressable, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { Button, Empty, MeaningCard, Scroll, Screen, Section, SpeakButton, T, Toggle, TopBar } from '../../components/ui';
 import { CONVERSATIONS } from '../../lib/n5';
+import { CHAPTERS } from '../../lib/story';
 import { say, sayAfter, useSavedWords } from '../../lib/speech';
 import { useSession } from '../../lib/session';
 import { addDone, answered, bump, dayKey } from '../../lib/journey';
 import { c } from '../../lib/theme';
 
 // A guided conversation: read the partner's line, say a reply out loud, tap it to hear the model, and the partner answers.
+// Also plays each story chapter's scene (ids like ch3-scene).
+const ALL = [...CONVERSATIONS, ...CHAPTERS.map((ch) => ch.scene)];
 export default function Conversation() {
   const { id } = useLocalSearchParams();
-  const cv = CONVERSATIONS.find((x) => x.id === id);
+  const cv = ALL.find((x) => x.id === id);
   const [log, setLog] = useState([]);           // [{ who: 'them' | 'you', ...line }]
   const [stepId, setStepId] = useState(cv?.start);
   const [showEn, setShowEn] = useState(true);
@@ -54,18 +57,20 @@ export default function Conversation() {
         {done ? (
           <>
             <T size={18} weight={800} style={{ textAlign: 'center', marginTop: 8 }}>Well done!</T>
-            <Section title="Words to keep">
-              <View style={{ marginHorizontal: -16 }}>
-                {cv.takeaways.map((t) => (
-                  <MeaningCard key={t.t} word={{ ...t, note: `${t.line_jp} ${t.line_en}` }} saved={saved.has(t.t)}
-                    onSave={async () => setMsg(await save(t, { line_jp: t.line_jp, line_en: t.line_en, booth_name: `Conversation · ${cv.en}` }))} />
-                ))}
-              </View>
-              {msg ? <T size={13} color={c.accentSoft}>{msg}</T> : null}
-            </Section>
+            {cv.takeaways.length ? (
+              <Section title="Words to keep">
+                <View style={{ marginHorizontal: -16 }}>
+                  {cv.takeaways.map((t) => (
+                    <MeaningCard key={t.t} word={{ ...t, note: `${t.line_jp} ${t.line_en}` }} saved={saved.has(t.t)}
+                      onSave={async () => setMsg(await save(t, { line_jp: t.line_jp, line_en: t.line_en, booth_name: `Conversation · ${cv.en}` }))} />
+                  ))}
+                </View>
+                {msg ? <T size={13} color={c.accentSoft}>{msg}</T> : null}
+              </Section>
+            ) : null}
             <View style={{ flexDirection: 'row', gap: 8 }}>
               <Button kind="ghost" label="Try again" onPress={begin} style={{ flex: 1 }} />
-              <Button label="More conversations" onPress={() => router.back()} style={{ flex: 1 }} />
+              <Button label={cv.chapter ? 'Back to the story' : 'More conversations'} onPress={() => router.back()} style={{ flex: 1 }} />
             </View>
           </>
         ) : (

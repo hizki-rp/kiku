@@ -35,7 +35,7 @@
     "android": "expo run:android",
     "ios": "expo run:ios",
     "web": "expo start --web",
-    "test": "node src/lib/lyrics.test.js && node src/lib/n5.test.js && node src/lib/srs.test.js && node src/lib/journey.test.js"
+    "test": "node src/lib/lyrics.test.js && node src/lib/n5.test.js && node src/lib/srs.test.js && node src/lib/journey.test.js && node src/lib/story.test.js && node src/lib/meets.test.js && node src/lib/youtube.test.js"
   },
   "private": true,
   "overrides": {

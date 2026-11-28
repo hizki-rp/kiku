@@ -13,7 +13,8 @@ import { Archivo_900Black } from '@expo-google-fonts/archivo/900Black';
 import { ZenMaruGothic_500Medium } from '@expo-google-fonts/zen-maru-gothic/500Medium';
 import { ZenMaruGothic_700Bold } from '@expo-google-fonts/zen-maru-gothic/700Bold';
 import { SessionProvider, useSession } from '../lib/session';
-import { Connecting, T } from '../components/ui';
+import { BoothProvider } from '../lib/booth';
+import { BoothBar, Connecting, T } from '../components/ui';
 import { MilestoneCelebration } from '../components/journey';
 import { useJourney } from '../lib/useJourney';
 import { loadReminder, REMINDERS_SUPPORTED, reminderText, scheduleReminders } from '../lib/reminders';
@@ -61,6 +62,7 @@ function Gate() {
     <View style={{ flex: 1, backgroundColor: c.bg }}>
       <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: c.bg }, animation: 'fade' }} />
       {user && ready ? <JourneyEffects /> : null}
+      {user && ready ? <BoothBar /> : null}
       {!ready || showLamp ? <View style={[StyleSheet.absoluteFill, { backgroundColor: c.bg }]}>{ready ? <Connecting /> : null}</View> : null}
       {user && everConnected && live && status !== 'online' ? (
         <View style={{ position: 'absolute', top: 0, left: 0, right: 0, alignItems: 'center', paddingTop: 4 }} pointerEvents="none">
@@ -79,8 +81,10 @@ export default function Layout() {
   return (
     <SafeAreaProvider>
       <SessionProvider>
-        <StatusBar style="light" />
-        <Gate />
+        <BoothProvider>
+          <StatusBar style="light" />
+          <Gate />
+        </BoothProvider>
       </SessionProvider>
     </SafeAreaProvider>
   );

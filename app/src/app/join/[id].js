@@ -5,14 +5,15 @@ import { api, useSession } from '../../lib/session';
 import { Button, Field, Glow, Screen, T } from '../../components/ui';
 import { c } from '../../lib/theme';
 
-// Shared booth link: /join/<roomId>?code=<invite>. A name is all a guest needs; the code lets them skip the knock.
+// Shared booth link: /join/<roomId>. A name is all a guest needs; then they're at the booth's door like anyone else
+// (straight in if it's open, the host admits them if it's private). Old links with ?code= still work; the code is ignored.
 export default function Join() {
-  const { id, code } = useLocalSearchParams();
+  const { id } = useLocalSearchParams();
   const { user, signIn } = useSession();
   const [name, setName] = useState('');
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
-  const next = `/knock/${id}${code ? `?code=${encodeURIComponent(code)}` : ''}`;
+  const next = `/knock/${id}`;
 
   useEffect(() => { if (user) router.replace(next); }, [user]); // eslint-disable-line react-hooks/exhaustive-deps
 

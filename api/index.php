@@ -330,7 +330,7 @@ if (preg_match('#^/words/(\d+)$#', $route, $m)) {
 function booth_out(array $b, string $me): array {
   $mine = (string)$b['owner_id'] === $me;
   return ['id' => $b['id'], 'name' => $b['name'], 'level' => $b['level'], 'color' => $b['color'], 'private' => (bool)$b['private'],
-          'owner_id' => (string)$b['owner_id'], 'owner_name' => $b['owner_name'] ?? '', 'mine' => $mine] + ($mine ? ['invite' => $b['invite']] : []);
+          'meets' => isset($b['meets']) ? (int)$b['meets'] : null, 'owner_id' => (string)$b['owner_id'], 'owner_name' => $b['owner_name'] ?? '', 'mine' => $mine];
 }
 if ($route === '/booths' && $method === 'GET') {
   $c = auth();
@@ -345,11 +345,14 @@ if ($route === '/booths' && $method === 'POST') {
   if ($name === '' || mb_strlen($name) > 40) fail('Give your booth a name (up to 40 characters)');
   $level = in_array($b['level'] ?? '', ['N5', 'N4', 'N3', 'N2', 'N1', 'Any'], true) ? $b['level'] : 'N5';
   $color = preg_match('/^#[0-9a-fA-F]{6}$/', (string)($b['color'] ?? '')) ? $b['color'] : '#E11D2B';
+  // Weekly session: minutes into the week in UTC (0 = Sunday 00:00), or none.
+  $meets = $b['meets'] ?? null;
+  if ($meets !== null && (!is_int($meets) || $meets < 0 || $meets >= 10080)) fail('That weekly time is not valid');
   $st = db()->prepare('SELECT COUNT(*) FROM booths WHERE owner_id = ?'); $st->execute([$me]);
   if ((int)$st->fetchColumn() >= 5) fail('You can keep up to 5 booths. Delete one to open another.', 409);
   $id = bin2hex(random_bytes(4));
-  db()->prepare('INSERT INTO booths (id, owner_id, name, level, color, private, invite) VALUES (?, ?, ?, ?, ?, ?, ?)')
-    ->execute([$id, $me, $name, $level, $color, (int)!empty($b['private']), substr(bin2hex(random_bytes(4)), 0, 6)]);
+  db()->prepare('INSERT INTO booths (id, owner_id, name, level, color, private, invite, meets) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    ->execute([$id, $me, $name, $level, $color, (int)!empty($b['private']), substr(bin2hex(random_bytes(4)), 0, 6), $meets]);
   $st = db()->prepare('SELECT b.*, u.username AS owner_name FROM booths b JOIN users u ON u.id = b.owner_id WHERE b.id = ?'); $st->execute([$id]);
   out(booth_out($st->fetch(), (string)$me));
 }
@@ -362,15 +365,15 @@ if (preg_match('#^/booths/([0-9a-f]{8})(/ticket)?$#', $route, $m)) {
     db()->prepare('DELETE FROM booths WHERE id = ?')->execute([$m[1]]);
     out(['ok' => true]);
   }
-  // A 5-minute signed pass to light this booth or walk in: its owner, anyone for an open booth, or anyone with the invite code.
+  // A 5-minute signed pass to light this booth or walk in: its owner, or anyone for an open booth.
+  // Everyone else knocks on a private booth while it's lit, and the host decides; there is no way around the door.
   if ($method === 'POST' && !empty($m[2])) {
     $c = auth();
     if (!$booth) fail('This booth no longer exists', 404);
     $mine = (string)$booth['owner_id'] === (string)$c['sub'];
-    $invited = hash_equals($booth['invite'], (string)(body()['code'] ?? ''));
-    if ($booth['private'] && !$mine && !$invited) fail('Private booth: knock while the lamp is lit, or ask for an invite link', 403);
+    if ($booth['private'] && !$mine) fail('Private booth: knock while the lamp is lit and the host will let you in', 403);
     out(['ticket' => jwt_sign(['typ' => 'booth', 'booth' => $booth['id'], 'name' => $booth['name'], 'level' => $booth['level'], 'color' => $booth['color'],
-      'private' => (bool)$booth['private'], 'owner' => (string)$booth['owner_id'], 'invite' => $booth['invite'], 'exp' => time() + 300])]);
+      'private' => (bool)$booth['private'], 'owner' => (string)$booth['owner_id'], 'exp' => time() + 300])]);
   }
 }
 
