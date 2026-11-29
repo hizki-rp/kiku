@@ -45,8 +45,9 @@ const summary = (r) => ({
 });
 // session: a fresh id each time the lamp is lit, so a seat from an earlier session can never be reclaimed in a later one.
 // spotlight: the host's "only the singer" switch (everyone else is muted; with no song on, only the host).
+// boost: the host's singer volume, how many times louder listeners play the singer's voice (1-4).
 const roomState = (r) => ({
-  ...summary(r), hostId: r.hostId, session: r.session, spotlight: !!r.spotlight,
+  ...summary(r), hostId: r.hostId, session: r.session, spotlight: !!r.spotlight, boost: r.boost,
   members: [...r.members.values()].map((m) => ({ id: m.id, name: m.name, online: !!m.socketId, voice: !!m.voice, muted: !!m.muted })),
   queue: r.queue, now: r.now, chat: r.chat,
 });
@@ -63,7 +64,7 @@ const notifyHost = (r, extra) => {
 };
 
 const speaker = (r) => r.now?.singerId || r.hostId;   // who may be heard while the spotlight is on
-const newRoom = (fields) => ({ ...fields, session: crypto.randomBytes(6).toString('hex'), spotlight: false,
+const newRoom = (fields) => ({ ...fields, session: crypto.randomBytes(6).toString('hex'), spotlight: false, boost: 2,
   members: new Map(), knocks: new Map(), queue: [], now: null, chat: [], endTimer: null });
 // A line in the booth's chat from the booth itself ("Mia came in"), so everyone sees who comes and goes.
 function say(r, text) {
@@ -398,6 +399,16 @@ io.on('connection', (socket) => {
     if (!r.knock) r.knocks.clear();
     notifyHost(r, {});
     broadcast(r, true);
+    reply({ ok: true });
+  });
+
+  on('set_boost', (d, reply) => {
+    const r = roomFor(d, reply, { host: true });
+    if (!r) return;
+    const b = Number(d.boost);
+    if (![1, 2, 3, 4].includes(b)) return reply({ error: 'Singer volume is 1 to 4 times' });
+    r.boost = b;
+    broadcast(r);
     reply({ ok: true });
   });
 

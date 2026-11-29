@@ -104,6 +104,14 @@ const once = (s, ev) => within(new Promise((res) => s.once(ev, res)), `event ${e
   assert.equal((await pcmAt).at, 456);   // the send time travels with the audio, for measuring the delay
   await emit(host, 'set_spotlight', { roomId: room.id, on: false });
 
+  // singer volume: host only, 1-4 times, and everyone gets it in the room state (a new booth starts at 2)
+  assert.equal(room.boost, 2);
+  assert.match((await emit(guest, 'set_boost', { roomId: room.id, boost: 3 })).error, /Only the host/);
+  assert.match((await emit(host, 'set_boost', { roomId: room.id, boost: 9 })).error, /1 to 4/);
+  const louder = once(guest, 'room_state');
+  await emit(host, 'set_boost', { roomId: room.id, boost: 3 });
+  assert.equal((await louder).boost, 3);
+
   const removed = once(guest, 'removed');
   await emit(host, 'remove_member', { roomId: room.id, userId: '2' });
   await removed;
